@@ -3,7 +3,7 @@
 # Run API:  docker run --env-file .env -p 5050:5050 drexdel-backend
 # Run worker: docker run --env-file .env drexdel-backend node dist/workers/index.js
 
-FROM node:20-bookworm-slim AS base
+FROM node:22-bookworm-slim AS base
 WORKDIR /app
 
 # Prisma needs openssl at runtime for query engine.
