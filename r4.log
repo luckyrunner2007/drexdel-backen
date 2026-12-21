@@ -1,0 +1,327 @@
+  console.error
+    An update to VirtualizedList inside a test was not wrapped in act(...).
+    
+    When testing, code that causes React state updates should be wrapped into act(...):
+    
+    act(() => {
+      /* fire events that update state */
+    });
+    /* assert on the output */
+    
+    This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+      at node_modules/react-reconciler/cjs/react-reconciler.development.js:16307:19
+      at runWithFiberInDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:2508:13)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16306:9)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at Object.enqueueSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:18909:13)
+      at VirtualizedList.Object.<anonymous>.process.env.NODE_ENV.Component.setState (node_modules/react/cjs/react.development.js:632:20)
+      at node_modules/@babel/runtime/helpers/superPropGet.js:6:14
+      at VirtualizedList.setState (node_modules/@react-native/virtualized-lists/Lists/StateSafePureComponent.js:39:7)
+      at VirtualizedList.setState [as _updateCellsToRender] (node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js:1907:10)
+      at Timeout._updateCellsToRender [as _onTimeout] (node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js:1804:16)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 107 |[39m     setVisibility(v)[33m;[39m [90m// optimistic update[39m
+     [90m 108 |[39m     [36mconst[39m res [33m=[39m [36mawait[39m presenceApi[33m.[39mupdateVisibility(v)[33m;[39m
+    [31m[1m>[22m[39m[90m 109 |[39m     [36mif[39m (res[33m.[39msuccess [33m&&[39m res[33m.[39mdata) setVisibility(res[33m.[39mdata[33m.[39mvisibility)[33m;[39m
+     [90m     |[39m                                  [31m[1m^[22m[39m
+     [90m 110 |[39m   }[33m,[39m [])[33m;[39m
+     [90m 111 |[39m
+     [90m 112 |[39m   [36mconst[39m handleCheckIn [33m=[39m useCallback([0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setVisibility (src/screens/Discovery/MapRadarScreen.tsx:109:34)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 116 |[39m       [90m// Only a confirmed in-geofence heartbeat counts as checked in — the[39m
+     [90m 117 |[39m       [90m// server answers 200 with inside:false when the user is too far away.[39m
+    [31m[1m>[22m[39m[90m 118 |[39m       setCheckInStates((prev) [33m=>[39m ({ [33m...[39mprev[33m,[39m [eventId][33m:[39m [33m![39m[33m![39mres[33m.[39msuccess [33m&&[39m [33m![39m[33m![39mres[33m.[39mdata[33m?[39m[33m.[39minside }))[33m;[39m
+     [90m     |[39m       [31m[1m^[22m[39m
+     [90m 119 |[39m     }[33m,[39m
+     [90m 120 |[39m     [anchor][33m,[39m
+     [90m 121 |[39m   )[33m;[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setCheckInStates (src/screens/Discovery/MapRadarScreen.tsx:118:7)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 56 |[39m   useEffect(() [33m=>[39m {
+     [90m 57 |[39m     [33mSecureStore[39m[33m.[39mgetItemAsync([33mPRESENCE_CONSENT_KEY[39m)
+    [31m[1m>[22m[39m[90m 58 |[39m       [33m.[39mthen((stored) [33m=>[39m setConsent(stored [33m===[39m [32m'granted'[39m))
+     [90m    |[39m                         [31m[1m^[22m[39m
+     [90m 59 |[39m       [33m.[39m[36mcatch[39m(() [33m=>[39m setConsent([36mfalse[39m))[33m;[39m
+     [90m 60 |[39m   }[33m,[39m [])[33m;[39m
+     [90m 61 |[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setConsent (src/screens/Discovery/MapRadarScreen.tsx:58:25)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 56 |[39m   useEffect(() [33m=>[39m {
+     [90m 57 |[39m     [33mSecureStore[39m[33m.[39mgetItemAsync([33mPRESENCE_CONSENT_KEY[39m)
+    [31m[1m>[22m[39m[90m 58 |[39m       [33m.[39mthen((stored) [33m=>[39m setConsent(stored [33m===[39m [32m'granted'[39m))
+     [90m    |[39m                         [31m[1m^[22m[39m
+     [90m 59 |[39m       [33m.[39m[36mcatch[39m(() [33m=>[39m setConsent([36mfalse[39m))[33m;[39m
+     [90m 60 |[39m   }[33m,[39m [])[33m;[39m
+     [90m 61 |[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setConsent (src/screens/Discovery/MapRadarScreen.tsx:58:25)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 56 |[39m   useEffect(() [33m=>[39m {
+     [90m 57 |[39m     [33mSecureStore[39m[33m.[39mgetItemAsync([33mPRESENCE_CONSENT_KEY[39m)
+    [31m[1m>[22m[39m[90m 58 |[39m       [33m.[39mthen((stored) [33m=>[39m setConsent(stored [33m===[39m [32m'granted'[39m))
+     [90m    |[39m                         [31m[1m^[22m[39m
+     [90m 59 |[39m       [33m.[39m[36mcatch[39m(() [33m=>[39m setConsent([36mfalse[39m))[33m;[39m
+     [90m 60 |[39m   }[33m,[39m [])[33m;[39m
+     [90m 61 |[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setConsent (src/screens/Discovery/MapRadarScreen.tsx:58:25)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 56 |[39m   useEffect(() [33m=>[39m {
+     [90m 57 |[39m     [33mSecureStore[39m[33m.[39mgetItemAsync([33mPRESENCE_CONSENT_KEY[39m)
+    [31m[1m>[22m[39m[90m 58 |[39m       [33m.[39mthen((stored) [33m=>[39m setConsent(stored [33m===[39m [32m'granted'[39m))
+     [90m    |[39m                         [31m[1m^[22m[39m
+     [90m 59 |[39m       [33m.[39m[36mcatch[39m(() [33m=>[39m setConsent([36mfalse[39m))[33m;[39m
+     [90m 60 |[39m   }[33m,[39m [])[33m;[39m
+     [90m 61 |[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setConsent (src/screens/Discovery/MapRadarScreen.tsx:58:25)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 71 |[39m       [36mtry[39m {
+     [90m 72 |[39m         coords [33m=[39m [36mawait[39m locationService[33m.[39mgetCurrentLocation()[33m;[39m
+    [31m[1m>[22m[39m[90m 73 |[39m         [36mif[39m ([33m![39mcancelled) setAnchor(coords)[33m;[39m
+     [90m    |[39m                         [31m[1m^[22m[39m
+     [90m 74 |[39m       } [36mcatch[39m {
+     [90m 75 |[39m         coords [33m=[39m [36mnull[39m[33m;[39m
+     [90m 76 |[39m       }[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setAnchor (src/screens/Discovery/MapRadarScreen.tsx:73:25)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m  98 |[39m     presenceApi
+     [90m  99 |[39m       [33m.[39mgetVisibility()
+    [31m[1m>[22m[39m[90m 100 |[39m       [33m.[39mthen((res) [33m=>[39m { [36mif[39m (res[33m.[39msuccess [33m&&[39m res[33m.[39mdata) setVisibility(res[33m.[39mdata[33m.[39mvisibility)[33m;[39m })
+     [90m     |[39m                                                     [31m[1m^[22m[39m
+     [90m 101 |[39m       [33m.[39m[36mcatch[39m(() [33m=>[39m {})[33m;[39m
+     [90m 102 |[39m   }[33m,[39m [consent])[33m;[39m
+     [90m 103 |[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setVisibility (src/screens/Discovery/MapRadarScreen.tsx:100:53)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 78 |[39m         [36mconst[39m res [33m=[39m [36mawait[39m presenceApi[33m.[39mfetchLiveEvents()[33m;[39m
+     [90m 79 |[39m         [36mif[39m ([33m![39mcancelled [33m&&[39m res[33m.[39msuccess [33m&&[39m res[33m.[39mdata) {
+    [31m[1m>[22m[39m[90m 80 |[39m           setLiveEvents(res[33m.[39mdata[33m.[39mevents[33m.[39mmap((ev) [33m=>[39m ({ [33m...[39mev[33m,[39m distanceKm[33m:[39m computeEventDistance(ev[33m,[39m coords) })))[33m;[39m
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 81 |[39m         }
+     [90m 82 |[39m       } [36mcatch[39m {
+     [90m 83 |[39m         [90m// network failure -> keep the previous radar contents[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setLiveEvents (src/screens/Discovery/MapRadarScreen.tsx:80:11)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  console.error
+    The current testing environment is not configured to support act(...)
+
+    [0m [90m 83 |[39m         [90m// network failure -> keep the previous radar contents[39m
+     [90m 84 |[39m       }
+    [31m[1m>[22m[39m[90m 85 |[39m       [36mif[39m ([33m![39mcancelled) setLoading([36mfalse[39m)[33m;[39m
+     [90m    |[39m                       [31m[1m^[22m[39m
+     [90m 86 |[39m     }[33m;[39m
+     [90m 87 |[39m     loadRadar()[33m;[39m
+     [90m 88 |[39m     [36mconst[39m refreshTimer [33m=[39m setInterval(loadRadar[33m,[39m [35m30[39m_000)[33m;[39m[0m
+
+      at isConcurrentActEnvironment (node_modules/react-reconciler/cjs/react-reconciler.development.js:13990:17)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16304:7)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at dispatchSetStateInternal (node_modules/react-reconciler/cjs/react-reconciler.development.js:6784:13)
+      at dispatchSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:6741:7)
+      at setLoading (src/screens/Discovery/MapRadarScreen.tsx:85:23)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  console.error
+    An update to VirtualizedList inside a test was not wrapped in act(...).
+    
+    When testing, code that causes React state updates should be wrapped into act(...):
+    
+    act(() => {
+      /* fire events that update state */
+    });
+    /* assert on the output */
+    
+    This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+      at node_modules/react-reconciler/cjs/react-reconciler.development.js:16307:19
+      at runWithFiberInDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:2508:13)
+      at warnIfUpdatesNotWrappedWithActDEV (node_modules/react-reconciler/cjs/react-reconciler.development.js:16306:9)
+      at scheduleUpdateOnFiber (node_modules/react-reconciler/cjs/react-reconciler.development.js:14070:11)
+      at Object.enqueueSetState (node_modules/react-reconciler/cjs/react-reconciler.development.js:18909:13)
+      at VirtualizedList.Object.<anonymous>.process.env.NODE_ENV.Component.setState (node_modules/react/cjs/react.development.js:632:20)
+      at node_modules/@babel/runtime/helpers/superPropGet.js:6:14
+      at VirtualizedList.setState (node_modules/@react-native/virtualized-lists/Lists/StateSafePureComponent.js:39:7)
+      at VirtualizedList.setState [as _updateCellsToRender] (node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js:1907:10)
+      at Timeout._updateCellsToRender [as _onTimeout] (node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js:1804:16)
+
+FAIL __tests__/MapRadarScreen.test.tsx (7.099 s)
+  MapRadarScreen
+    √ renders the real GPS anchor coordinates (960 ms)
+    √ renders friends who are inside the radius and hides out-of-range events (39 ms)
+    √ filters events when the radial radius shrinks (163 ms)
+    √ updates presence privacy when a toggle is pressed (63 ms)
+    √ checks in at an event with the real GPS coordinates (82 ms)
+    √ shows the empty state when no friends are present (31 ms)
+  location-sharing consent gate
+    × shows the consent screen and never reads GPS before a decision (1024 ms)
+    × persists consent and activates the radar when granted (1004 ms)
+    × keeps the radar off when the user declines (1016 ms)
+    × stop sharing purges server presence and returns to the consent screen (1018 ms)
+
+  ● location-sharing consent gate › shows the consent screen and never reads GPS before a decision
+
+    getByTestId is not a function
+
+    [0m [90m 113 |[39m     mockConsentStore[33m.[39m[36mdelete[39m([32m'drexdel_presence_consent'[39m)[33m;[39m [90m// first launch — no decision stored[39m
+     [90m 114 |[39m     [36mconst[39m { getByTestId[33m,[39m queryByText } [33m=[39m render([33m<[39m[33mMapRadarScreen[39m [33m/[39m[33m>[39m)[33m;[39m
+    [31m[1m>[22m[39m[90m 115 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(getByTestId([32m'consent-panel'[39m))[33m.[39mtoBeTruthy())[33m;[39m
+     [90m     |[39m                  [31m[1m^[22m[39m
+     [90m 116 |[39m     expect(mockedLocationService[33m.[39mgetCurrentLocation)[33m.[39mnot[33m.[39mtoHaveBeenCalled()[33m;[39m
+     [90m 117 |[39m     expect(mockedPresenceApi[33m.[39mfetchLiveEvents)[33m.[39mnot[33m.[39mtoHaveBeenCalled()[33m;[39m
+     [90m 118 |[39m     expect(queryByText([32m'Friends nearby'[39m))[33m.[39mtoBeNull()[33m;[39m[0m
+
+      at Object.<anonymous> (__tests__/MapRadarScreen.test.tsx:115:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at Object.<anonymous> (node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12)
+
+  ● location-sharing consent gate › persists consent and activates the radar when granted
+
+    getByTestId is not a function
+
+    [0m [90m 122 |[39m     mockConsentStore[33m.[39m[36mdelete[39m([32m'drexdel_presence_consent'[39m)[33m;[39m
+     [90m 123 |[39m     [36mconst[39m { getByTestId[33m,[39m getByText } [33m=[39m render([33m<[39m[33mMapRadarScreen[39m [33m/[39m[33m>[39m)[33m;[39m
+    [31m[1m>[22m[39m[90m 124 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(getByTestId([32m'consent-panel'[39m))[33m.[39mtoBeTruthy())[33m;[39m
+     [90m     |[39m                  [31m[1m^[22m[39m
+     [90m 125 |[39m     fireEvent[33m.[39mpress(getByTestId([32m'consent-grant'[39m))[33m;[39m
+     [90m 126 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(getByText([32m'Friends nearby (1)'[39m))[33m.[39mtoBeTruthy())[33m;[39m
+     [90m 127 |[39m     expect(mockConsentStore[33m.[39m[36mget[39m([32m'drexdel_presence_consent'[39m))[33m.[39mtoBe([32m'granted'[39m)[33m;[39m[0m
+
+      at Object.<anonymous> (__tests__/MapRadarScreen.test.tsx:124:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at Object.<anonymous> (node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12)
+
+  ● location-sharing consent gate › keeps the radar off when the user declines
+
+    getByTestId is not a function
+
+    [0m [90m 132 |[39m     mockConsentStore[33m.[39m[36mdelete[39m([32m'drexdel_presence_consent'[39m)[33m;[39m
+     [90m 133 |[39m     [36mconst[39m { getByTestId[33m,[39m queryByText } [33m=[39m render([33m<[39m[33mMapRadarScreen[39m [33m/[39m[33m>[39m)[33m;[39m
+    [31m[1m>[22m[39m[90m 134 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(getByTestId([32m'consent-panel'[39m))[33m.[39mtoBeTruthy())[33m;[39m
+     [90m     |[39m                  [31m[1m^[22m[39m
+     [90m 135 |[39m     fireEvent[33m.[39mpress(getByTestId([32m'consent-deny'[39m))[33m;[39m
+     [90m 136 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(mockConsentStore[33m.[39m[36mget[39m([32m'drexdel_presence_consent'[39m))[33m.[39mtoBe([32m'denied'[39m))[33m;[39m
+     [90m 137 |[39m     expect(mockedLocationService[33m.[39mgetCurrentLocation)[33m.[39mnot[33m.[39mtoHaveBeenCalled()[33m;[39m[0m
+
+      at Object.<anonymous> (__tests__/MapRadarScreen.test.tsx:134:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at Object.<anonymous> (node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12)
+
+  ● location-sharing consent gate › stop sharing purges server presence and returns to the consent screen
+
+    getByText is not a function
+
+    [0m [90m 140 |[39m   it([32m'stop sharing purges server presence and returns to the consent screen'[39m[33m,[39m [36masync[39m () [33m=>[39m {
+     [90m 141 |[39m     [36mconst[39m { getByTestId[33m,[39m getByText[33m,[39m queryByText } [33m=[39m render([33m<[39m[33mMapRadarScreen[39m [33m/[39m[33m>[39m)[33m;[39m
+    [31m[1m>[22m[39m[90m 142 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(getByText([32m'Friends nearby (1)'[39m))[33m.[39mtoBeTruthy())[33m;[39m
+     [90m     |[39m                  [31m[1m^[22m[39m
+     [90m 143 |[39m     fireEvent[33m.[39mpress(getByTestId([32m'stop-sharing'[39m))[33m;[39m
+     [90m 144 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(mockedPresenceApi[33m.[39mstopSharing)[33m.[39mtoHaveBeenCalled())[33m;[39m
+     [90m 145 |[39m     [36mawait[39m waitFor(() [33m=>[39m expect(queryByText([32m'Friends nearby'[39m))[33m.[39mtoBeNull())[33m;[39m[0m
+
+      at Object.<anonymous> (__tests__/MapRadarScreen.test.tsx:142:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at Object.<anonymous> (node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12)
+
+Test Suites: 1 failed, 1 total
+Tests:       4 failed, 6 passed, 10 total
+Snapshots:   0 total
+Time:        7.389 s
+Ran all test suites matching /__tests__\\MapRadarScreen.test.tsx/i.

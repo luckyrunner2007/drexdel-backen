@@ -1,47 +1,33 @@
 {
-  "name": "drexdelnative",
+  "name": "my-video",
   "version": "1.0.0",
+  "description": "My Remotion video",
+  "repository": {},
+  "license": "UNLICENSED",
   "private": true,
-  "main": "expo-router/entry",
-  "scripts": {
-    "start": "expo start",
-    "android": "expo run:android",
-    "ios": "expo run:ios",
-    "build": "npx expo export --platform web",
-    "typecheck": "tsc --noEmit",
-    "test": "jest"
-  },
   "dependencies": {
-    "@stripe/stripe-react-native": "0.38.6",
-    "expo": "~52.0.0",
-    "expo-asset": "^56.0.17",
-    "expo-image-picker": "~16.0.6",
-    "expo-router": "~4.0.0",
-    "expo-secure-store": "~14.0.1",
-    "expo-status-bar": "~2.0.0",
-    "react": "18.3.1",
-    "react-dom": "18.3.1",
-    "react-native": "0.76.5",
-    "react-native-safe-area-context": "4.12.0",
-    "react-native-screens": "~4.1.0",
-    "react-native-web": "~0.19.13",
-    "react-native-webrtc": "^124.0.8",
-    "socket.io-client": "^4.8.3"
+    "@remotion/cli": "4.0.531",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "remotion": "4.0.531",
+    "@remotion/tailwind-v4": "4.0.531",
+    "tailwindcss": "4.0.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.2",
-    "@react-native/typescript-config": "^0.86.0",
-    "@testing-library/jest-native": "^5.4.3",
-    "@testing-library/react-native": "^13.3.3",
-    "@types/jest": "^29.5.14",
-    "@types/react": "~18.3.12",
-    "babel-preset-expo": "~12.0.0",
-    "jest": "^29.7.0",
-    "jest-expo": "^49.0.0",
-    "react-test-renderer": "^18.3.1",
-    "typescript": "~5.3.3"
+    "@remotion/eslint-config-flat": "4.0.531",
+    "@types/react": "19.2.7",
+    "@types/web": "0.0.166",
+    "eslint": "9.39.5",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3"
   },
-  "engines": {
-    "node": ">=20"
-  }
+  "scripts": {
+    "dev": "remotion studio",
+    "build": "remotion bundle",
+    "upgrade": "remotion upgrade",
+    "lint": "eslint src && tsc"
+  },
+  "sideEffects": [
+    "*.css"
+  ]
 }

@@ -1,0 +1,29 @@
+{"level":30,"time":"2026-09-16T11:42:10.567Z","msg":"Error monitoring disabled (SENTRY_DSN not set); using structured logging fallback"}
+{"level":40,"time":"2026-09-16T11:42:10.602Z","msg":"OTP email delivery DISABLED: SMTP_HOST is not set; verification/reset codes are log-only"}
+{"level":40,"time":"2026-09-16T11:42:10.602Z","msg":"OTP SMS delivery DISABLED: Twilio env vars are not set; verification/reset codes are log-only"}
+{"level":30,"time":"2026-09-16T11:42:10.655Z","userId":"me","removed":2,"msg":"Presence sharing stopped by user"}
+{"level":30,"time":"2026-09-16T11:42:10.662Z","requestId":"d8ab1af5-9a12-4882-a15d-8612b7b8b79b","method":"DELETE","path":"/v1/presence","status":200,"durationMs":18.1,"msg":"HTTP request"}
+{"level":40,"time":"2026-09-16T11:42:10.674Z","path":"/v1/presence","msg":"Missing bearer token"}
+{"level":40,"time":"2026-09-16T11:42:10.676Z","requestId":"48925b3a-0513-4f8e-98fe-6e3aa0b47dc9","method":"DELETE","path":"/v1/presence","status":401,"durationMs":3.8,"msg":"HTTP request"}
+{"level":30,"time":"2026-09-16T11:42:10.696Z","userId":"me","removed":2,"msg":"Presence purged via visibility change"}
+{"level":30,"time":"2026-09-16T11:42:10.696Z","requestId":"4305c882-3967-43f6-8fe3-b41cd1421b5c","method":"PATCH","path":"/v1/presence/visibility","status":200,"durationMs":15.3,"msg":"HTTP request"}
+{"level":30,"time":"2026-09-16T11:42:10.703Z","requestId":"eed5f08a-415e-4bc7-9fcd-a738f53a4514","method":"PATCH","path":"/v1/presence/visibility","status":200,"durationMs":1.9,"msg":"HTTP request"}
+{"level":30,"time":"2026-09-16T11:42:10.709Z","requestId":"f7f5bb8d-30bb-422f-ba66-73c6f2c649bc","method":"GET","path":"/v1/presence/notifications","status":200,"durationMs":2.2,"msg":"HTTP request"}
+PASS __tests__/presencePrivacy.test.ts (5.78 s)
+  DELETE /v1/presence — stop sharing now
+    √ purges every presence key for the caller across all events + their arrival feed, leaving others untouched (51 ms)
+    √ requires authentication (8 ms)
+  visibility switch side-effects
+    √ switching to HIDDEN purges existing presence immediately (21 ms)
+    √ switching to FRIENDS_ONLY keeps presence keys alive (5 ms)
+  arrival feed privacy
+    √ drops entries from locked (deleted) friends (6 ms)
+  purgeAllPresenceForUser (account-deletion path)
+    √ removes the user from every event and clears their feed; other users survive (1 ms)
+    √ is a no-op when Redis is unavailable
+
+Test Suites: 1 passed, 1 total
+Tests:       7 passed, 7 total
+Snapshots:   0 total
+Time:        6.242 s, estimated 15 s
+Ran all test suites matching /__tests__\\presencePrivacy.test.ts/i.

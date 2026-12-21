@@ -1,0 +1,35 @@
+services:
+  api:
+    build:
+      context: ./drexdel-backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ./drexdel-backend/.env
+    environment:
+      NODE_ENV: production
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 5050
+    depends_on:
+      - redis
+    ports:
+      - "5050:5050"
+
+  worker:
+    build:
+      context: ./drexdel-backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ./drexdel-backend/.env
+    command: ["node", "dist/workers/index.js"]
+    depends_on:
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Persist across redeploys.
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:
