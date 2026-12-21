@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { logger } from '../config/logger';
 import { prisma } from '../config/db';
-import { cacheGet } from '../config/redis';
+import { cacheGet, cacheGetWithStatus } from '../config/redis';
 
 // Support JWKS verification when SUPABASE_JWKS_URL is provided
 // Use a runtime require to avoid adding types dependency for `jwks-rsa`.
@@ -69,9 +69,23 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   try {
     const token = authHeader.slice(7);
 
-  // Check if token has been blacklisted (logout)
-  const blacklisted = await cacheGet('token:blacklist:' + token);
-  if (blacklisted) {
+  // Check if token has been blacklisted (logout). FAIL-CLOSED (H3): when
+  // Redis is unreachable we cannot prove the token wasn't revoked, so the
+  // request is rejected rather than silently accepted.
+  const blacklistRead = typeof cacheGetWithStatus === 'function'
+    ? cacheGetWithStatus
+    : async (key: string) => {
+        const value = await cacheGet(key);
+        return { status: 'ok' as const, value };
+      };
+
+  const blacklistResult = await blacklistRead('token:blacklist:' + token);
+  if (blacklistResult.status === 'unavailable') {
+    logger.error({ path: req.path }, 'Token revocation check unavailable (Redis down) — failing closed');
+    res.status(503).json({ error: 'Authentication temporarily unavailable' });
+    return;
+  }
+  if (blacklistResult.value) {
     res.status(401).json({ error: 'Token has been revoked' });
     return;
   }
@@ -105,6 +119,27 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     const dbUser = await prisma.user.findUnique({ where: { id: sub } as any });
     const role = dbUser?.role ?? payload.role ?? 'CASUAL';
+
+    // Token versioning (M8): changePassword / resetPassword / account
+    // deletion bump a per-user `tokenVersion`, so every JWT issued BEFORE
+    // that moment is instantly invalid on every device — no token
+    // enumeration needed. Legacy tokens without a `ver` claim count as 0,
+    // so existing sessions stay valid until natural expiry on deploy.
+    const tokenVer = typeof payload.ver === 'number' ? payload.ver : 0;
+    const currentVer = typeof dbUser?.tokenVersion === 'number' ? dbUser.tokenVersion : 0;
+    if (tokenVer !== currentVer) {
+      logger.warn({ sub, path: req.path }, 'Rejected stale token (tokenVersion mismatch — session revoked)');
+      res.status(401).json({ error: 'Session revoked. Please sign in again.' });
+      return;
+    }
+
+    // Account-deletion/lock guard (defense in depth): even a version-matched
+    // token must not hold a session for a locked/deleted account.
+    if (dbUser?.isAccountLocked) {
+      logger.warn({ sub, path: req.path }, 'Rejected request for locked/deleted account');
+      res.status(401).json({ error: 'Account is closed.' });
+      return;
+    }
 
     req.user = { sub, role };
     next();

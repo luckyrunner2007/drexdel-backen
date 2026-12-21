@@ -25,6 +25,7 @@ import { logger } from '../config/logger';
 import {
   generateTicketSignature,
   verifyTicketSignature,
+  parseTicketIdFromQr,
   TicketSignaturePayload,
 } from '../services/ticketSecurity';
 
@@ -33,6 +34,16 @@ const STAFF_ROLES = ['STAFF', 'ADMIN'];
 
 export const validateTicketSchema = z.object({
   qrCodeString: z.string().min(1),
+});
+
+/**
+ * Walk-up gate scan: the scanner only has the raw QR string (no ticket id in
+ * the URL), plus optionally the organiser-issued gate code that authorises a
+ * non-STAFF account to operate the scanner for THIS event.
+ */
+export const scanValidateSchema = z.object({
+  qrCodeString: z.string().min(1).max(4096),
+  staffCode: z.string().trim().min(4).max(40).optional(),
 });
 
 export type WalletTicketStatus = 'booked' | 'checked_in' | 'refunded' | 'cancelled';
@@ -44,7 +55,6 @@ export interface WalletTicketDto {
   tierId: string;
   status: WalletTicketStatus;
   qrCodeString: string;
-  cryptographicToken: string;
   purchaseTimestamp: string;
   event: { title: string; date: string; location: string; coverImageUrl: string | null } | null;
   tier: { name: string; price: number; currency: string } | null;
@@ -67,7 +77,6 @@ function mapWalletTicket(t: any): WalletTicketDto {
     tierId: t.tierId,
     status: STATUS_MAP[status] ?? 'cancelled',
     qrCodeString: t.qrCodeString,
-    cryptographicToken: t.cryptographicToken,
     purchaseTimestamp:
       t.purchaseTimestamp || (t.createdAt ? new Date(t.createdAt).toISOString() : new Date().toISOString()),
     event: t.event
@@ -204,12 +213,27 @@ export class TicketController {
         return;
       }
 
-      // Atomic redemption: BOOKED -> USED within a single transaction.
-      await prisma.$transaction(async (tx: any) => {
-        await tx.ticket.update({
-          where: { id: ticket.id },
+      // Atomic, race-free redemption: only a ticket still in BOOKED state
+      // may be marked USED. The status guard lives in the UPDATE WHERE so a
+      // concurrent refund (which flips BOOKED -> REFUNDED) cannot be clobbered
+      // by this write — this is the TOCTOU fix for gate redemption.
+      await prisma.$transaction(async (tx) => {
+        const updated = await tx.ticket.updateMany({
+          where: { id: ticket.id, status: 'BOOKED' },
           data: { status: 'USED', usedAt: new Date(), usedBy: req.user!.sub },
         });
+        if (updated.count === 0) {
+          // Ticket was used, refunded, or cancelled between our findUnique and
+          // now — return the conflict response without retrying.
+          const current = await tx.ticket.findUnique({ where: { id: ticket.id } });
+          res.status(409).json({
+            success: false,
+            valid: false,
+            message: `Ticket is ${String(current?.status || 'BOOKED').toLowerCase()}`,
+            status: String(current?.status || 'BOOKED').toLowerCase(),
+          });
+          return;
+        }
       });
 
       logger.info({ ticketId: ticket.id, scannedBy: req.user!.sub }, 'Ticket validated at gate');
@@ -220,6 +244,151 @@ export class TicketController {
       });
     } catch (err: any) {
       logger.error({ err, path: req.path }, 'Ticket validation failed');
+      res.status(500).json({ success: false, valid: false, message: 'Ticket validation failed' });
+    }
+  }
+
+  /**
+   * POST /v1/tickets/scan-validate — walk-up gate scan (staff-code aware).
+   *
+   * Authorisation model:
+   *  - STAFF/ADMIN accounts may scan any ticket (existing behaviour), OR
+   *  - any authenticated account presenting a VALID, unrevoked, unexpired
+   *    organiser-issued gate code whose event matches the ticket's event.
+   *
+   * The response is deliberately zero-financial-visibility: attendee name,
+   * access tier and redemption status only — never price or revenue.
+   */
+  public async scanValidate(req: Request, res: Response): Promise<void> {
+    const body = (req as any).validatedBody ?? scanValidateSchema.parse(req.body);
+    const user = req.user!;
+
+    // 1. Resolve which ticket this credential belongs to.
+    const ticketId = parseTicketIdFromQr(body.qrCodeString);
+    if (!ticketId) {
+      res.status(400).json({
+        success: false,
+        valid: false,
+        message: 'Unrecognised credential format — ask the attendee to refresh their QR',
+      });
+      return;
+    }
+
+    try {
+      const ticket = await prisma.ticket.findUnique({
+        where: { id: ticketId },
+        include: {
+          event: { select: { id: true, title: true } },
+          tier: { select: { name: true } },
+          user: { select: { name: true } },
+        },
+      });
+      if (!ticket) {
+        res.status(404).json({ success: false, valid: false, message: 'Ticket not found' });
+        return;
+      }
+
+      // 2. Authorise the scanner operator.
+      let authorised = STAFF_ROLES.includes(user.role);
+      if (!authorised) {
+        if (!body.staffCode) {
+          res.status(401).json({
+            success: false,
+            valid: false,
+            message: 'Gate authorisation required — enter your staff gate code first',
+          });
+          return;
+        }
+        const staffCode = await prisma.staffCode.findUnique({ where: { code: body.staffCode } });
+        if (!staffCode || staffCode.revokedAt) {
+          res.status(401).json({ success: false, valid: false, message: 'Invalid or revoked gate code' });
+          return;
+        }
+        if (staffCode.expiresAt.getTime() <= Date.now()) {
+          res.status(401).json({ success: false, valid: false, message: 'This gate code has expired' });
+          return;
+        }
+        if (staffCode.eventId !== ticket.eventId) {
+          logger.warn(
+            { userId: user.sub, staffCodeId: staffCode.id, ticketEventId: ticket.eventId },
+            'Gate scan rejected: code issued for a different event'
+          );
+          res.status(403).json({
+            success: false,
+            valid: false,
+            message: 'This gate code is not for this event',
+          });
+          return;
+        }
+        authorised = true;
+      }
+
+      // 3. Server-authoritative, constant-time credential verification.
+      const payload: TicketSignaturePayload = {
+        ticketId: ticket.id,
+        userId: ticket.userId,
+        eventId: ticket.eventId,
+        tierId: ticket.tierId,
+      };
+      if (!verifyTicketSignature(body.qrCodeString, payload, ticket.cryptographicToken)) {
+        logger.warn({ ticketId: ticket.id, path: req.path }, 'Gate scan rejected: invalid credential');
+        res.status(401).json({
+          success: false,
+          valid: false,
+          message: 'INVALID TICKET: signature does not match — possible screenshot reuse',
+        });
+        return;
+      }
+
+      // 4. One-time redemption: BOOKED -> USED in a single transaction.
+      if (ticket.status !== 'BOOKED') {
+        res.status(409).json({
+          success: false,
+          valid: false,
+          message: `Ticket already ${ticket.status.toLowerCase()}`,
+          status: ticket.status.toLowerCase(),
+        });
+        return;
+      }
+
+      // Atomic, race-free redemption: only a ticket still in BOOKED state
+      // may be marked USED. The status guard lives in the UPDATE WHERE so a
+      // concurrent refund (which flips BOOKED -> REFUNDED) cannot be clobbered
+      // by this write — this is the TOCTOU fix for gate redemption.
+      await prisma.$transaction(async (tx) => {
+        const updated = await tx.ticket.updateMany({
+          where: { id: ticket.id, status: 'BOOKED' },
+          data: { status: 'USED', usedAt: new Date(), usedBy: user.sub },
+        });
+        if (updated.count === 0) {
+          // Ticket was used, refunded, or cancelled between our findUnique and
+          // now — return the conflict response without retrying.
+          const current = await tx.ticket.findUnique({ where: { id: ticket.id } });
+          res.status(409).json({
+            success: false,
+            valid: false,
+            message: `Ticket is ${String(current?.status || 'BOOKED').toLowerCase()}`,
+            status: String(current?.status || 'BOOKED').toLowerCase(),
+          });
+          return;
+        }
+
+        logger.info(
+          { ticketId: ticket.id, eventId: ticket.eventId, scannedBy: user.sub },
+          'Walk-up gate scan redeemed ticket'
+        );
+
+        res.status(200).json({
+          success: true,
+          valid: true,
+          attendeeName: ticket.user?.name || 'Ticket Holder',
+          accessTierName: ticket.tier?.name || 'General',
+          eventTitle: ticket.event?.title || null,
+          ticket: { id: ticket.id, eventId: ticket.eventId, tierId: ticket.tierId, status: 'used' },
+        });
+      });
+    } catch (err: any) {
+      logger.error({ err, path: req.path }, 'Walk-up gate scan failed');
       res.status(500).json({ success: false, valid: false, message: 'Ticket validation failed' });
     }
   }

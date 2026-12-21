@@ -14,8 +14,23 @@
 
 import { createHmac, timingSafeEqual } from 'crypto';
 
-/** Salt bound to issuance + verification. Mirrors PaymentController's salt. */
-export const TICKET_SYSTEM_SALT = 'DREXDEL_CORE_SYSTEM_SALT';
+/**
+ * Salt bound to issuance + verification. MUST be provided via the
+ * TICKET_SYSTEM_SALT environment variable in production — a hardcoded,
+ * committed salt let anyone with source access (or an app binary) mint
+ * valid-looking gate credentials.
+ */
+function resolveTicketSalt(): string {
+  const salt = process.env.TICKET_SYSTEM_SALT;
+  if (salt && salt.length >= 16) return salt;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('TICKET_SYSTEM_SALT must be set to a long random value in production.');
+  }
+  // Dev/test fallback only — never used in production.
+  return 'DREXDEL_DEV_ONLY_SALT';
+}
+
+export const TICKET_SYSTEM_SALT = resolveTicketSalt();
 /** Credential rotation window in seconds (a screenshot older than this is invalid). */
 export const TICKET_EPOCH_SECONDS = 30;
 
@@ -47,7 +62,26 @@ export function generateTicketSignature(
     TICKET_SYSTEM_SALT,
   ].join(':');
   const hash = createHmac('sha256', secretSeed).update(base).digest('hex');
-  return `DREXDEL_SECURE_AUTH_${hash}_${payload.tierId}`;
+  // The ticketId is embedded VISIBLY (after the hash + tierId) so a walk-up
+  // gate scan can resolve which ticket row to verify/redeem without guessing.
+  // Cuid/uuid ids contain no underscores, so '_' is a safe separator.
+  return `DREXDEL_SECURE_AUTH_${hash}_${payload.tierId}_${payload.ticketId}`;
+}
+
+/**
+ * Extracts the ticket id embedded in a scanned credential.
+ * Returns null when the payload does not carry one (legacy-format strings
+ * minted before the scan-flow shipped cannot be resolved and must be rejected).
+ */
+export function parseTicketIdFromQr(qrCodeString: string): string | null {
+  if (typeof qrCodeString !== 'string') return null;
+  const PREFIX = 'DREXDEL_SECURE_AUTH_';
+  if (!qrCodeString.startsWith(PREFIX)) return null;
+  const segments = qrCodeString.split('_');
+  // DREXDEL(0)_SECURE(1)_AUTH(2)_<hash>(3)_<tierId>(4)_<ticketId>(5)
+  if (segments.length < 6) return null;
+  const ticketId = segments[segments.length - 1];
+  return ticketId.length > 0 && ticketId.length <= 64 ? ticketId : null;
 }
 
 /**

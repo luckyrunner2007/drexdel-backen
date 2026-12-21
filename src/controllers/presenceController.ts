@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../config/db';
 import { cacheSet, getRedisClient } from '../config/redis';
 import { logger } from '../config/logger';
+import { sendPushToUser } from '../services/pushService';
 
 /**
  * PROJECT DREXDEL - LIVE EVENT PRESENCE ENGINE ("Who's here now")
@@ -177,6 +178,24 @@ class PresenceController {
           logger.warn({ err: err, followerId: follow.followerId }, 'Failed to enqueue presence arrival');
         }
       }
+
+      // Push notification so followers hear the arrival even with the app closed.
+      try {
+        const arriver = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { name: true },
+        });
+        const followerIds = follows.map((f) => f.followerId);
+        for (const followerId of followerIds) {
+          void sendPushToUser(followerId, {
+            title: '📍 Friend arrived',
+            body: `${arriver?.name || 'A friend'} just arrived at ${eventTitle || 'an event'}`,
+            data: { type: 'friend_arrival', friendId: userId, eventId },
+          });
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Failed to push presence arrival notifications');
+      }
     } catch (error) {
       logger.warn({ err: error }, 'Failed to notify followers of arrival');
     }
@@ -291,19 +310,23 @@ class PresenceController {
         }
       }
 
-      // Enrich with friend names/avatars for rendering.
+      // Enrich with friend names/avatars for rendering. Locked (= deleted)
+      // accounts are dropped entirely: a deleted friend must not keep
+      // appearing in "X just arrived" history (privacy operation).
       let friendMap = new Map<string, any>();
       if (friendIds.size > 0) {
         const friends = await prisma.user.findMany({
           where: { id: { in: Array.from(friendIds) } },
-          select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true },
+          select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true, isAccountLocked: true },
         });
-        friendMap = new Map(friends.map((f) => [f.id, f]));
+        friendMap = new Map(friends.filter((f) => !f.isAccountLocked).map((f) => [f.id, f]));
       }
 
       res.status(200).json({
         success: true,
-        arrivals: entries.map((a) => ({ ...a, friend: friendMap.get(a.friendId) || null })),
+        arrivals: entries
+          .filter((a) => friendMap.has(a.friendId))
+          .map((a) => ({ ...a, friend: friendMap.get(a.friendId) })),
       });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Presence arrivals error');
@@ -352,12 +375,67 @@ class PresenceController {
         data: { presenceVisibility: data.visibility },
       });
 
-      res.status(200).json({ success: true, visibility: data.visibility });
+      // Privacy operation: switching to HIDDEN takes effect IMMEDIATELY —
+      // existing presence keys are purged now instead of waiting for the
+      // 120 s TTL (or the next heartbeat) to age them out.
+      let stopped: number | undefined;
+      if (data.visibility === 'HIDDEN') {
+        stopped = await purgeAllPresenceForUser(userId);
+        logger.info({ userId, removed: stopped }, 'Presence purged via visibility change');
+      }
+
+      res.status(200).json({ success: true, visibility: data.visibility, ...(stopped !== undefined ? { stopped } : {}) });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Presence visibility update error');
       res.status(500).json({ error: 'Failed to update presence visibility' });
     }
   }
+
+  /** DELETE /v1/presence - immediately stop sharing presence everywhere. */
+  async stopSharingPresence(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.sub;
+      const removed = await purgeAllPresenceForUser(userId);
+      logger.info({ userId, removed }, 'Presence sharing stopped by user');
+      res.status(200).json({ success: true, stopped: removed });
+    } catch (error) {
+      logger.error({ err: error, path: req.path }, 'Stop presence sharing error');
+      res.status(500).json({ error: 'Failed to stop presence sharing' });
+    }
+  }
+}
+
+/**
+ * Privacy operation: remove EVERY presence key belonging to a user (all
+ * events) plus their own arrival feed. Used by DELETE /v1/presence ("stop
+ * sharing now"), switching visibility to HIDDEN, and account deletion so a
+ * deleted account can never remain visible as "here now".
+ * Best-effort: Redis unavailability never throws to the caller.
+ */
+export async function purgeAllPresenceForUser(userId: string): Promise<number> {
+  const client = await getRedisClient();
+  if (!client) return 0;
+  let removed = 0;
+  try {
+    let cursor = '0';
+    do {
+      const scan = await client.scan(cursor, { MATCH: 'presence:event:*', COUNT: 100 });
+      cursor = scan.cursor;
+      for (const key of scan.keys) {
+        const m = /^presence:event:(.+):(.+)$/.exec(key);
+        if (!m || m[2] !== userId) continue;
+        try {
+          if (await client.del(key)) removed++;
+        } catch {
+          // keep purging the remaining keys
+        }
+      }
+    } while (cursor !== '0');
+    await client.del(`presence:arrival:${userId}`);
+  } catch (err) {
+    logger.warn({ err, userId }, 'Failed to fully purge presence keys');
+  }
+  return removed;
 }
 
 export const presenceController = new PresenceController();

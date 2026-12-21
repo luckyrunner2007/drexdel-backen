@@ -9,6 +9,7 @@
  */
 
 import { logger } from './logger';
+import { isPlaceholderSecret } from './env';
 
 // Lazy Sentry loader — avoids a hard dependency and keeps the no-op path
 // working when Sentry isn't configured.
@@ -20,8 +21,21 @@ export function initMonitoring(): void {
   monitoringInitialized = true;
 
   const dsn = process.env.SENTRY_DSN;
-  if (!dsn) {
-    logger.info('Error monitoring disabled (SENTRY_DSN not set); using structured logging fallback');
+  if (!dsn || isPlaceholderSecret(dsn)) {
+    // A copied `.env.example` used to ship a plausible-looking DSN
+    // (https://examplePublicKey@o0.ingest.sentry.io/0). Because this function
+    // only checked truthiness, that placeholder ACTIVATED Sentry and pointed
+    // every error report at a project that does not exist — silent data loss
+    // for the one channel that sees production errors. Real Sentry DSNs are
+    // hex-shaped and cannot contain any of the placeholder markers, so this
+    // cannot reject a genuine DSN.
+    if (dsn) {
+      logger.warn(
+        'SENTRY_DSN looks like a placeholder (example/replace-me value) — error monitoring stays disabled so reports are not sent to a dead project'
+      );
+    } else {
+      logger.info('Error monitoring disabled (SENTRY_DSN not set); using structured logging fallback');
+    }
     return;
   }
 
@@ -133,6 +147,44 @@ export function getMetrics(): Record<string, unknown> {
       errors_total: metrics.errorsTotal,
     },
   };
+}
+
+/**
+ * O10: Prometheus text-exposition format for `/metrics` so standard scrapers
+ * (Prometheus, Grafana Agent, Datadog agent) can ingest directly without a
+ * JSON adapter.
+ */
+export function getPrometheusMetrics(): string {
+  const mem = process.memoryUsage();
+  const lines: string[] = [];
+
+  const gauge = (name: string, help: string, value: number, labels?: string) => {
+    lines.push(`# HELP ${name} ${help}`);
+    lines.push(`# TYPE ${name} gauge`);
+    lines.push(labels ? `${name}{${labels}} ${value}` : `${name} ${value}`);
+  };
+
+  gauge('drexdel_process_uptime_seconds', 'Process uptime in seconds', Math.round(process.uptime()));
+  gauge('drexdel_memory_rss_bytes', 'Resident set size in bytes', mem.rss);
+  gauge('drexdel_memory_heap_used_bytes', 'V8 heap used in bytes', mem.heapUsed);
+  gauge('drexdel_memory_heap_total_bytes', 'V8 heap total in bytes', mem.heapTotal);
+  gauge('drexdel_memory_external_bytes', 'External memory in bytes', mem.external);
+
+  lines.push('# HELP drexdel_requests_total Total HTTP requests processed');
+  lines.push('# TYPE drexdel_requests_total counter');
+  lines.push(`drexdel_requests_total ${metrics.requestsTotal}`);
+
+  lines.push('# HELP drexdel_requests_by_status_total HTTP requests by status class');
+  lines.push('# TYPE drexdel_requests_by_status_total counter');
+  for (const bucket of ['2xx', '3xx', '4xx', '5xx']) {
+    lines.push(`drexdel_requests_by_status_total{status="${bucket}"} ${metrics.requestsByStatus[bucket] || 0}`);
+  }
+
+  lines.push('# HELP drexdel_errors_total HTTP 5xx responses since start');
+  lines.push('# TYPE drexdel_errors_total counter');
+  lines.push(`drexdel_errors_total ${metrics.errorsTotal}`);
+
+  return lines.join('\n') + '\n';
 }
 
 // Redact well-known sensitive keys from an object before it is attached to a

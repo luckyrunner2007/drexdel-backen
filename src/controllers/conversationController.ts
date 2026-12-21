@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../config/db';
 import { logger } from '../config/logger';
 import { chatBroker } from '../websocket/chatBroker';
+import { sendPushToUser } from '../services/pushService';
 
 export const startDmSchema = z.object({ userId: z.string().min(1).max(64) });
 export const sendDmSchema = z.object({ content: z.string().min(1).max(5000), messageType: z.enum(['TEXT','IMAGE','EVENT_CARD','SYSTEM']).default('TEXT') });
@@ -157,6 +158,29 @@ class ConversationController {
         return created;
       });
       await chatBroker.broadcastToRoom('dm_' + conversationId, 'new_dm', message);
+      // Parity with the socket `send_dm` path: wake every OTHER member's
+      // personal inbox channel AND fire a push so offline peers still hear
+      // the message. Without this, REST sends (what DmThreadScreen uses)
+      // update the thread but never the inbox badge or the device.
+      const peers = await prisma.conversationMember.findMany({
+        where: { conversationId, userId: { not: userId } },
+        select: { userId: true },
+      });
+      const preview = previewOf(data.content);
+      const nowIso = now.toISOString();
+      for (const peer of peers) {
+        await chatBroker.broadcastToRoom(`user_${peer.userId}`, 'dm_inbox_update', {
+          conversationId,
+          lastMessageAt: nowIso,
+          lastMessagePreview: preview,
+          from: (message as any).sender ?? null,
+        });
+        void sendPushToUser(peer.userId, {
+          title: `💬 ${(message as any).sender?.name || 'New message'}`,
+          body: preview || 'You have a new message',
+          data: { type: 'new_dm', conversationId, messageId: (message as any).id },
+        });
+      }
       res.status(201).json({ success: true, message });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Send DM error');
@@ -201,7 +225,19 @@ class ConversationController {
         return created;
       });
       const peers = (conversation as any).members.filter((m: any) => m.userId !== userId).map((m: any) => m.user);
-      await chatBroker.broadcastToRoom('dm_' + conversation.id, 'group_created', { conversationId: conversation.id, title: conversation.title, members: (conversation as any).members.map((m: any) => m.user) });
+      // Fan out to the thread room AND every member's personal channel:
+      // nobody can be in `dm_<id>` yet (the room was just created), so a
+      // room-only broadcast reaches zero sockets. Invitees also get a push —
+      // they can't hear a realtime event while the app is closed.
+      const groupRooms = ['dm_' + conversation.id, ...(conversation as any).members.map((m: any) => `user_${m.userId}`)];
+      await chatBroker.broadcastToRooms(groupRooms, 'group_created', { conversationId: conversation.id, title: conversation.title, members: (conversation as any).members.map((m: any) => m.user) });
+      for (const inviteeId of memberIds) {
+        void sendPushToUser(inviteeId, {
+          title: '👥 New group',
+          body: `You were added to "${conversation.title || 'a group'}"`,
+          data: { type: 'group_created', conversationId: conversation.id },
+        });
+      }
       res.status(201).json({ success: true, conversation: { id: conversation.id, type: conversation.type, title: conversation.title, description: conversation.description, avatarUrl: conversation.avatarUrl, isPublic: conversation.isPublic, createdBy: conversation.createdBy, lastMessageAt: conversation.lastMessageAt, lastMessagePreview: conversation.lastMessagePreview, peers, members: conversation.members.map((m: any) => ({ userId: m.userId, role: m.role, user: m.user })) } });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Create group error');
@@ -219,7 +255,14 @@ class ConversationController {
       if (membership.role !== 'ADMIN') { res.status(403).json({ error: 'Only group admins can update group info' }); return; }
       const updated = await prisma.conversation.update({ where: { id: conversationId }, data: { ...(data.title !== undefined && { title: data.title }), ...(data.description !== undefined && { description: data.description }), ...(data.avatarUrl !== undefined && { avatarUrl: data.avatarUrl }), ...(data.isPublic !== undefined && { isPublic: data.isPublic }) }, include: { members: { include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } } } } } });
       const peers = updated.members.filter((m: any) => m.userId !== userId).map((m: any) => m.user);
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'group_updated', { conversationId: updated.id, title: updated.title, description: updated.description, avatarUrl: updated.avatarUrl, isPublic: updated.isPublic });
+      // Room + personal channels: members with the thread closed still need
+      // the rename/avatar change (their inbox row renders from it). No push —
+      // a cosmetic edit is not worth a device wake.
+      await chatBroker.broadcastToRooms(
+        ['dm_' + conversationId, ...updated.members.map((m: any) => `user_${m.userId}`)],
+        'group_updated',
+        { conversationId: updated.id, title: updated.title, description: updated.description, avatarUrl: updated.avatarUrl, isPublic: updated.isPublic },
+      );
       res.status(200).json({ success: true, conversation: { id: updated.id, type: updated.type, title: updated.title, description: updated.description, avatarUrl: updated.avatarUrl, isPublic: updated.isPublic, createdBy: updated.createdBy, lastMessageAt: updated.lastMessageAt, lastMessagePreview: updated.lastMessagePreview, peers, members: updated.members.map((m: any) => ({ userId: m.userId, role: m.role, user: m.user })) } });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Update group error');
@@ -248,7 +291,22 @@ class ConversationController {
       const now = new Date();
       await prisma.message.createMany({ data: newIds.map((id: string) => ({ conversationId, senderId: userId, content: (users.find((u: any) => u.id === id)?.name || 'A user') + ' was added to the group', messageType: 'SYSTEM', createdAt: now })) });
       const updatedConversation = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { members: { include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } } } } } });
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'member_added', { conversationId, members: (updatedConversation?.members || []).map((m: any) => ({ userId: m.userId, role: m.role, user: m.user })) });
+      // The NEW members are not in `dm_<id>` (they never joined), so the room
+      // event alone could never reach them — fan out to every member's
+      // personal channel, and push only the users just added.
+      const updatedMembers = (updatedConversation?.members || []) as any[];
+      await chatBroker.broadcastToRooms(
+        ['dm_' + conversationId, ...updatedMembers.map((m) => `user_${m.userId}`)],
+        'member_added',
+        { conversationId, members: updatedMembers.map((m) => ({ userId: m.userId, role: m.role, user: m.user })) },
+      );
+      for (const addedId of newIds) {
+        void sendPushToUser(addedId, {
+          title: '👥 Added to group',
+          body: `You were added to "${updatedConversation?.title || 'a group'}"`,
+          data: { type: 'member_added', conversationId },
+        });
+      }
       res.status(200).json({ success: true, members: updatedConversation?.members.map((m: any) => ({ userId: m.userId, role: m.role, user: m.user })) });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Add members error');
@@ -264,12 +322,27 @@ class ConversationController {
       if (targetUserId === userId) { res.status(400).json({ error: 'Use leave group to remove yourself' }); return; }
       const membership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
       if (!membership) { res.status(403).json({ error: 'Access denied' }); return; }
-      const targetMembership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetUserId } }, include: { user: true } });
+      const targetMembership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetUserId } }, include: { user: true, conversation: { select: { title: true } } } });
       if (!targetMembership) { res.status(404).json({ error: 'Member not found' }); return; }
       if (membership.role !== 'ADMIN') { res.status(403).json({ error: 'Only group admins can remove members' }); return; }
+      // Snapshot the roster BEFORE the delete: the removed user must receive
+      // `member_removed` on their personal channel too (they are about to
+      // lose access to the `dm_<id>` room they may be sitting in).
+      const preDeleteMemberIds = (await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } })).map((m: any) => m.userId);
       await prisma.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId: targetUserId } } });
       await prisma.message.create({ data: { conversationId, senderId: userId, content: `${targetMembership.user?.name || 'A user'} was removed from the group`, messageType: 'SYSTEM' } });
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'member_removed', { conversationId, userId: targetUserId });
+      await chatBroker.broadcastToRooms(
+        ['dm_' + conversationId, ...preDeleteMemberIds.map((id: string) => `user_${id}`)],
+        'member_removed',
+        { conversationId, userId: targetUserId },
+      );
+      // Push the removed user so their closed/other devices learn the thread
+      // is gone before the next REST refetch (their membership is already deleted).
+      void sendPushToUser(targetUserId, {
+        title: '👥 Removed from group',
+        body: `You were removed from "${targetMembership.conversation?.title || 'a group'}"`,
+        data: { type: 'member_removed', conversationId },
+      });
       res.status(200).json({ success: true });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Remove member error');
@@ -283,19 +356,31 @@ class ConversationController {
       const conversationId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const membership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } }, include: { user: true } });
       if (!membership) { res.status(403).json({ error: 'Access denied' }); return; }
-      const conversation = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { members: { where: { role: 'ADMIN' } } } });
+      // `members: true` (not just admins): the personal-channel fan-out below
+      // needs every member id; the ADMIN count still filters exactly as before.
+      const conversation = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { members: true } });
       if (!conversation) { res.status(404).json({ error: 'Conversation not found' }); return; }
       const isLastAdmin = membership.role === 'ADMIN' && conversation.members.filter((m: any) => m.role === 'ADMIN').length <= 1;
+      let dissolved = false;
       await prisma.$transaction(async (tx) => {
         await tx.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId } } });
         await tx.message.create({ data: { conversationId, senderId: userId, content: isLastAdmin ? 'Group dissolved (last admin left)' : `${membership.user?.name || 'A user'} left the group`, messageType: 'SYSTEM' } });
         if (isLastAdmin) {
           const nextAdmin = await tx.conversationMember.findFirst({ where: { conversationId }, orderBy: { joinedAt: 'asc' }, include: { user: true } });
           if (nextAdmin) { await tx.conversationMember.update({ where: { id: nextAdmin.id }, data: { role: 'ADMIN' } }); await tx.message.create({ data: { conversationId, senderId: userId, content: `${nextAdmin.user?.name || 'A user'} is now a group admin`, messageType: 'SYSTEM' } }); }
-          else { await tx.conversation.delete({ where: { id: conversationId } }); }
+          else { await tx.conversation.delete({ where: { id: conversationId } }); dissolved = true; }
         }
       });
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'member_removed', { conversationId, userId });
+      // Fan out to the thread room AND every member's personal channel (the
+      // leaver's own devices included). If the conversation was deleted
+      // outright, signal `group_dissolved` so clients drop it instead of
+      // showing a thread whose memberships are gone.
+      const leaveRooms = ['dm_' + conversationId, ...conversation.members.map((m: any) => `user_${m.userId}`)];
+      if (dissolved) {
+        await chatBroker.broadcastToRooms(leaveRooms, 'group_dissolved', { conversationId });
+      } else {
+        await chatBroker.broadcastToRooms(leaveRooms, 'member_removed', { conversationId, userId });
+      }
       res.status(200).json({ success: true });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Leave group error');
@@ -311,14 +396,26 @@ class ConversationController {
       if (targetUserId === userId) { res.status(400).json({ error: 'Cannot transfer admin to yourself' }); return; }
       const membership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
       if (!membership || membership.role !== 'ADMIN') { res.status(403).json({ error: 'Only group admins can transfer admin' }); return; }
-      const targetMembership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetUserId } }, include: { user: true } });
+      const targetMembership = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetUserId } }, include: { user: true, conversation: { select: { title: true } } } });
       if (!targetMembership) { res.status(404).json({ error: 'Target user is not a member' }); return; }
+      const adminMemberIds = (await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } })).map((m: any) => m.userId);
       await prisma.$transaction(async (tx) => {
         await tx.conversationMember.update({ where: { conversationId_userId: { conversationId, userId } }, data: { role: 'MEMBER' } });
         await tx.conversationMember.update({ where: { conversationId_userId: { conversationId, userId: targetUserId } }, data: { role: 'ADMIN' } });
         await tx.message.create({ data: { conversationId, senderId: userId, content: `${targetMembership.user?.name || 'A user'} is now a group admin`, messageType: 'SYSTEM' } });
       });
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'admin_transferred', { conversationId, newAdminId: targetUserId });
+      await chatBroker.broadcastToRooms(
+        ['dm_' + conversationId, ...adminMemberIds.map((id: string) => `user_${id}`)],
+        'admin_transferred',
+        { conversationId, newAdminId: targetUserId },
+      );
+      // The new admin is likely off the thread — push so they know their
+      // permissions changed (admin controls appear on their next open).
+      void sendPushToUser(targetUserId, {
+        title: '👥 New group admin',
+        body: `You are now an admin of "${targetMembership.conversation?.title || 'a group'}"`,
+        data: { type: 'admin_transferred', conversationId },
+      });
       res.status(200).json({ success: true });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Transfer admin error');
@@ -330,16 +427,30 @@ class ConversationController {
     try {
       const userId = req.user!.sub;
       const conversationId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      const conversation = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { members: { where: { userId }, include: { user: true } } } });
+      // Fetch the FULL roster (not just the caller's membership): after the
+      // transaction deletes every ConversationMember row, this list is the
+      // only way to reach the other members' personal channels.
+      const conversation = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { members: true } });
       if (!conversation || conversation.type !== 'GROUP') { res.status(404).json({ error: 'Group not found' }); return; }
-      const membership = conversation.members[0];
+      const membership = conversation.members.find((m: any) => m.userId === userId);
       if (!membership || membership.role !== 'ADMIN') { res.status(403).json({ error: 'Only group admins can dissolve the group' }); return; }
       await prisma.$transaction(async (tx) => {
         await tx.message.deleteMany({ where: { conversationId } });
         await tx.conversationMember.deleteMany({ where: { conversationId } });
         await tx.conversation.delete({ where: { id: conversationId } });
       });
-      await chatBroker.broadcastToRoom('dm_' + conversationId, 'group_dissolved', { conversationId });
+      const dissolvedRooms = ['dm_' + conversationId, ...conversation.members.map((m: any) => `user_${m.userId}`)];
+      await chatBroker.broadcastToRooms(dissolvedRooms, 'group_dissolved', { conversationId });
+      // Push everyone but the actor so closed/other devices drop the dead
+      // conversation instead of showing a ghost inbox row.
+      for (const member of conversation.members) {
+        if (member.userId === userId) continue;
+        void sendPushToUser(member.userId, {
+          title: '👥 Group dissolved',
+          body: `"${conversation.title || 'a group'}" was dissolved`,
+          data: { type: 'group_dissolved', conversationId },
+        });
+      }
       res.status(200).json({ success: true });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Dissolve group error');

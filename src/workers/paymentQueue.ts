@@ -2,8 +2,8 @@ import { Worker, Job } from 'bullmq';
 import { getRedisConnection } from '../config/redis';
 import { prisma } from '../config/db';
 import { PaymentStatus } from '@prisma/client';
-import { cardGateway, paypalGateway, mtnMoMoGateway, airtelGateway } from '../services/payment/gatewayFactory';
-import { paymentController } from '../controllers/paymentController';
+import { cardGateway, mtnMoMoGateway } from '../services/payment/gatewayFactory';
+import { logger } from '../config/logger';
 
 // Circuit breaker state
 const circuitBreakers = new Map<string, { failures: number; lastFailure: number; open: boolean }>();
@@ -36,28 +36,33 @@ export const paymentLedgerWorker = new Worker(
   'drexdel-payment-ledger',
   async (job: Job) => {
     const payload = job.data;
-    console.log(`[PaymentWorker] Processing ${payload.transactionId}`);
+    logger.info({ jobId: job.id, transactionId: payload.transactionId }, 'Payment worker processing');
 
     let gatewayResult;
     const provider = payload.paymentMethod.toLowerCase();
+
+    // PayPal is approval-based: the buyer approves in the PayPal flow and the
+    // server captures via POST /v1/payments/paypal/capture, which issues the
+    // ticket on a COMPLETED capture. The worker must NOT pre-issue here.
+    if (payload.paymentMethod === 'PAYPAL') {
+      logger.info({ transactionId: payload.transactionId }, 'PayPal payment awaiting buyer approval/capture — skipping');
+      recordSuccess(provider);
+      return;
+    }
 
     if (isCircuitOpen(provider)) {
       throw new Error(`Circuit breaker open for ${provider}`);
     }
 
     try {
+      // AIRTEL_MONEY removed: the Airtel gateway was a simulation that faked
+      // collection. Do not re-add until a real Airtel Money integration exists.
       switch (payload.paymentMethod) {
         case 'MTN_MOMO':
           gatewayResult = await mtnMoMoGateway.requestPayment(payload);
           break;
-        case 'AIRTEL_MONEY':
-          gatewayResult = await airtelGateway.collectPayment(payload);
-          break;
         case 'CREDIT_CARD':
           throw new Error('Card payments must be confirmed through the Stripe Payment Intent flow.');
-        case 'PAYPAL':
-          gatewayResult = await paypalGateway.processPayment(payload);
-          break;
         default:
           throw new Error(`Unsupported: ${payload.paymentMethod}`);
       }
@@ -75,22 +80,30 @@ export const paymentLedgerWorker = new Worker(
         throw new Error(gatewayResult.error);
       }
 
-      recordSuccess(provider);
-      
-      // Card payments are confirmed client-side via the Stripe PaymentSheet and
-      // the ticket is issued by the Stripe webhook, so the worker never marks
-      // them here. PayPal is a sync provider: issue the ticket immediately via
-      // the shared atomic path so every successful method gets a ticket.
-      if (payload.paymentMethod === 'PAYPAL') {
-        await paymentController.issueTicket(
-          payload.transactionId,
-          gatewayResult.gatewayReference,
-          gatewayResult,
-        );
-      }
+      // Persist the provider reference (e.g. MTN X-Reference-Id) so the telecom
+      // webhook can correlate its callback to the original Payment row.
+      await prisma.payment.update({
+        where: { transactionId: payload.transactionId },
+        data: {
+          gatewayReference: gatewayResult.gatewayReference,
+          gatewayResponse: JSON.parse(JSON.stringify(gatewayResult)),
+          status: PaymentStatus.PENDING,
+          provider: provider,
+        },
+      });
+      logger.info(
+        { transactionId: payload.transactionId, gatewayReference: gatewayResult.gatewayReference },
+        'Payment request accepted by provider; awaiting telecom callback'
+      );
 
+      recordSuccess(provider);
     } catch (error: any) {
-      console.error(`[PaymentWorker] Failed ${payload.transactionId}:`, error.message);
+      // Provider rejection is already persisted as FAILED above — don't retry.
+      if (gatewayResult && !gatewayResult.success) {
+        logger.error({ err: error, transactionId: payload.transactionId }, 'Payment rejected by provider');
+        return;
+      }
+      logger.error({ err: error, transactionId: payload.transactionId }, 'Payment worker failed');
       throw error; // BullMQ will retry based on job options
     }
   },
@@ -105,9 +118,9 @@ export const paymentLedgerWorker = new Worker(
 );
 
 paymentLedgerWorker.on('completed', (job) => {
-  console.log(`[PaymentWorker] Completed ${job.id}`);
+  logger.info({ jobId: job.id }, 'Payment worker job completed');
 });
 
 paymentLedgerWorker.on('failed', (job, err) => {
-  console.error(`[PaymentWorker] Failed ${job?.id}:`, err.message);
+  logger.error({ jobId: job?.id, err: err?.message }, 'Payment worker job failed');
 });

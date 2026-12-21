@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../config/db';
 import { logger } from '../config/logger';
+import { getBlockPairStatus } from '../services/blockGuard';
 
 /**
  * PROJECT DREXDEL - EVENT-BACKED SOCIAL GRAPH CONTROLLER
@@ -29,7 +30,16 @@ export const reportUserSchema = z.object({
   details: z.string().trim().max(500).optional(),
 });
 
+/** Expo push token registered from the device after login. */
+export const registerPushTokenSchema = z.object({
+  token: z.string().trim().min(8).max(256),
+});
+
 class SocialController {
+  private async getBlockPairStatus(a: string, b: string) {
+    return getBlockPairStatus(a, b);
+  }
+
   private safeProfile(user: any, extra: Record<string, unknown> = {}) {
     return {
       id: user.id,
@@ -39,13 +49,67 @@ class SocialController {
       bio: user.bio || null,
       role: user.role,
       isVerified: user.isVerified ?? false,
+      // Contact-channel verification (M6): durable timestamps on User —
+      // surfaced as booleans so clients can badge verified email/phone.
+      emailVerified: !!user.emailVerifiedAt,
+      phoneVerified: !!user.phoneVerifiedAt,
       ...extra,
     };
   }
 
-  /** GET /v1/users/:identifier - public profile by @username or id. */
-  async getPublicProfile(req: Request, res: Response): Promise<void> {
+  /**
+   * POST /v1/me/push-token — store the device's Expo push token so the
+   * backend can deliver ticket/DM/presence pushes to this user.
+   */
+  async registerPushToken(req: Request, res: Response): Promise<void> {
     try {
+      const data = (req as any).validatedBody || registerPushTokenSchema.parse(req.body);
+      await prisma.user.update({
+        where: { id: req.user!.sub },
+        data: { devicePushToken: data.token },
+      });
+      res.status(200).json({ success: true });
+    } catch (error) {
+      logger.error({ err: error, path: req.path }, 'Push token registration failed');
+      res.status(500).json({ error: 'Failed to register push token' });
+    }
+  }
+
+  /**
+   * GET /v1/users/me — the authenticated user's OWN profile. Unlike the
+   * public profile, this includes private fields (email) and the durable
+   * contact-verification state. Powers cold-start session restoration on
+   * the mobile client and any "my account" surface.
+   */
+  async getMe(req: Request, res: Response): Promise<void> {
+    try {
+      const user = await prisma.user.findUnique({ where: { id: req.user!.sub } });
+      if (!user) {
+        res.status(404).json({ success: false, error: 'User not found' });
+        return;
+      }
+      res.status(200).json({
+        success: true,
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          username: user.username || null,
+          role: user.role,
+          avatarUrl: user.avatarUrl || null,
+          bio: user.bio || null,
+          emailVerified: !!user.emailVerifiedAt,
+          phoneVerified: !!user.phoneVerifiedAt,
+        },
+      });
+    } catch (error) {
+      logger.error({ err: error, path: req.path }, 'Get me error');
+      res.status(500).json({ success: false, error: 'Failed to load profile' });
+    }
+  }
+
+  /** GET /v1/users/:identifier - public profile by @username or id. */
+  async getPublicProfile(req: Request, res: Response): Promise<void> {    try {
       const identifier = String(req.params.identifier || '');
       const viewerId = req.user!.sub;
 
@@ -56,6 +120,17 @@ class SocialController {
       if (!user) {
         res.status(404).json({ error: 'User not found' });
         return;
+      }
+
+      // A block hides the profile in both directions. Returning the profile
+      // anyway would let someone continue to monitor the person who blocked
+      // them, which is the abuse case blocking exists to stop.
+      if (viewerId !== user.id) {
+        const blockStatus = await this.getBlockPairStatus(viewerId, user.id);
+        if (blockStatus !== 'none') {
+          res.status(404).json({ error: 'User not found' });
+          return;
+        }
       }
 
       const [followerCount, followingCount] = await Promise.all([
@@ -145,7 +220,11 @@ class SocialController {
         where: { followerId_followeeId: { followerId, followeeId } },
       });
 
-      if (existing?.status === 'BLOCKED') {
+      // A block in EITHER direction forbids the follow. Previously only
+      // `existing` (the viewer's own row) was inspected, so a user who had been
+      // blocked could still follow their blocker back.
+      const blockStatus = await this.getBlockPairStatus(followerId, followeeId);
+      if (blockStatus !== 'none') {
         res.status(403).json({ error: 'Unable to follow this user.' });
         return;
       }
@@ -181,6 +260,14 @@ class SocialController {
         where: { followerId_followeeId: { followerId, followeeId } },
       });
 
+      // A BLOCKED row is a block, not a follow. Deleting it here would let the
+      // blocked user lift the block placed on them by calling "unfollow", so it
+      // is only cleared through DELETE /v1/users/:id/block.
+      if (existing && existing.status === 'BLOCKED') {
+        res.status(403).json({ error: 'Unable to modify this relationship.' });
+        return;
+      }
+
       if (existing) {
         await prisma.userFollow.delete({ where: { id: existing.id } });
       }
@@ -197,6 +284,28 @@ class SocialController {
     try {
       const viewerId = req.user!.sub;
       const otherId = String(req.params.id || '');
+
+      // Don't reveal mutual-attendance or mutual-friend data across a block in
+      // either direction — that is exactly the "who do they know" signal a
+      // blocked party must not be able to read.
+      if (viewerId !== otherId) {
+        const blockStatus = await this.getBlockPairStatus(viewerId, otherId);
+        if (blockStatus !== 'none') {
+          res.status(200).json({
+            success: true,
+            relationship: {
+              status: null,
+              isFollowing: false,
+              isFollowedBy: false,
+              isBlocked: true,
+              mutualEvents: 0,
+              mutualFriends: 0,
+              sharedEventNames: [],
+            },
+          });
+          return;
+        }
+      }
 
       const [viewerEvents, otherEvents, followRel, inbound] = await Promise.all([
         prisma.userAttendedEvent.findMany({ where: { userId: viewerId }, select: { eventId: true } }),
@@ -279,21 +388,43 @@ class SocialController {
         take: limit,
       });
 
-      // Attach relationship info for each result.
-      const results = await Promise.all(
-        users.map(async (u) => {
-          const rel = await prisma.userFollow.findFirst({
-            where: { followerId: viewerId, followeeId: u.id },
-          });
-          return {
-            ...u,
-            relationship: {
-              isFollowing: !!rel && rel.status === 'ACCEPTED',
-              isBlocked: !!rel && rel.status === 'BLOCKED',
+      // Fetch every relationship with a single grouped query rather than one
+      // lookup per result (N+1). Blocking is directional, so we need both the
+      // viewer's outbound rows AND rows where the viewer has been blocked.
+      const ids = users.map((u) => u.id);
+      const relRows = ids.length
+        ? await prisma.userFollow.findMany({
+            where: {
+              OR: [
+                { followerId: viewerId, followeeId: { in: ids } },
+                { followerId: { in: ids }, followeeId: viewerId },
+              ],
             },
-          };
-        })
-      );
+            select: { followerId: true, followeeId: true, status: true },
+          })
+        : [];
+
+      const relByTarget = new Map<string, { isFollowing: boolean; isBlocked: boolean }>();
+      for (const row of relRows) {
+        const key = row.followerId === viewerId ? row.followeeId : row.followerId;
+        const current = relByTarget.get(key) || { isFollowing: false, isBlocked: false };
+        if (row.followerId === viewerId) {
+          current.isFollowing = row.status === 'ACCEPTED';
+          current.isBlocked = row.status === 'BLOCKED';
+        } else {
+          // Someone else blocked the viewer — that also hides the result.
+          if (row.status === 'BLOCKED') current.isBlocked = true;
+        }
+        relByTarget.set(key, current);
+      }
+
+      // Never surface a user who blocked the viewer, in either direction.
+      const results = users
+        .filter((u) => !relByTarget.get(u.id)?.isBlocked)
+        .map((u) => ({
+          ...u,
+          relationship: relByTarget.get(u.id) || { isFollowing: false, isBlocked: false },
+        }));
 
       res.status(200).json({ success: true, users: results });
     } catch (error) {
@@ -315,6 +446,15 @@ class SocialController {
       const blockedOrFollowing = new Set(
         myFollows.filter((f) => f.status === 'ACCEPTED' || f.status === 'BLOCKED').map((f) => f.followeeId),
       );
+
+      // Users who blocked the VIEWER must also be excluded. Previously only the
+      // viewer's own outbound rows were considered, so a harasser who blocked
+      // the victim would still be suggested back to them.
+      const inboundBlocks = await prisma.userFollow.findMany({
+        where: { followerId: { not: viewerId }, followeeId: viewerId, status: 'BLOCKED' },
+        select: { followerId: true },
+      });
+      for (const b of inboundBlocks) blockedOrFollowing.add(b.followerId);
 
       const attendees = await prisma.userAttendedEvent.findMany({
         where: { userId: viewerId },
@@ -368,20 +508,30 @@ class SocialController {
         where: { followerId: blockerId, followeeId: targetId },
       });
 
-      if (existing) {
-        if (existing.status === 'BLOCKED') {
-          res.status(200).json({ success: true, status: 'BLOCKED' });
-          return;
+      // Blocking must also tear down the REVERSE follow. Otherwise the blocked
+      // user keeps showing up in the blocker's followers list, and the blocker
+      // still counts as "following" someone they blocked. Both rows are written
+      // in one transaction so a failure can't leave a half-applied block.
+      const reverse = await prisma.userFollow.findUnique({
+        where: { followerId_followeeId: { followerId: targetId, followeeId: blockerId } },
+      });
+
+      await prisma.$transaction(async (tx) => {
+        if (existing) {
+          if (existing.status === 'BLOCKED') return; // already blocked
+          await tx.userFollow.update({
+            where: { id: existing.id },
+            data: { status: 'BLOCKED' },
+          });
+        } else {
+          await tx.userFollow.create({
+            data: { followerId: blockerId, followeeId: targetId, status: 'BLOCKED' },
+          });
         }
-        await prisma.userFollow.update({
-          where: { id: existing.id },
-          data: { status: 'BLOCKED' },
-        });
-      } else {
-        await prisma.userFollow.create({
-          data: { followerId: blockerId, followeeId: targetId, status: 'BLOCKED' },
-        });
-      }
+        if (reverse) {
+          await tx.userFollow.delete({ where: { id: reverse.id } });
+        }
+      });
 
       res.status(201).json({ success: true, status: 'BLOCKED' });
     } catch (error) {
@@ -469,15 +619,30 @@ class SocialController {
         where.id = { lt: cursor };
       }
 
+      // Hide anyone who blocked the viewer — their follow of the target would
+      // otherwise keep this user visible in lists the viewer is entitled to see.
+      const hidden = await prisma.userFollow.findMany({
+        where: { followeeId: viewerId, status: 'BLOCKED' },
+        select: { followerId: true },
+      });
+      const blockedBy = new Set(hidden.map((h) => h.followerId));
+      if (blockedBy.size) {
+        where.followerId = { notIn: Array.from(blockedBy) };
+      }
+
       const follows = await prisma.userFollow.findMany({
         where,
         include: { follower: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } } },
         take: limit + 1,
-        orderBy: { createdAt: 'desc' },
+        orderBy: { id: 'desc' },
       });
 
-      const nextCursor = follows.length > limit ? follows[follows.length - 1].id : null;
-      const items = follows.slice(0, limit).map((f) => ({
+      // nextCursor must be the last item RETURNED, not the extra probe row,
+      // otherwise the caller re-fetches a page it already has.
+      const hasMore = follows.length > limit;
+      const page = hasMore ? follows.slice(0, limit) : follows;
+      const nextCursor = hasMore ? page[page.length - 1].id : null;
+      const items = page.map((f) => ({
         ...f.follower,
         relationship: f.followerId === viewerId
           ? { isSelf: true, isFollowing: false }
@@ -504,15 +669,28 @@ class SocialController {
         where.id = { lt: cursor };
       }
 
+      // Don't surface accounts that blocked the viewer, nor the viewer themself.
+      const hidden = await prisma.userFollow.findMany({
+        where: { followeeId: viewerId, status: 'BLOCKED' },
+        select: { followerId: true },
+      });
+      const blockedBy = new Set(hidden.map((h) => h.followerId));
+      if (blockedBy.size) {
+        where.followeeId = { notIn: Array.from(blockedBy) };
+      }
+
       const follows = await prisma.userFollow.findMany({
         where,
         include: { followee: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } } },
         take: limit + 1,
-        orderBy: { createdAt: 'desc' },
+        orderBy: { id: 'desc' },
       });
 
-      const nextCursor = follows.length > limit ? follows[follows.length - 1].id : null;
-      const items = follows.slice(0, limit).map((f) => ({
+      // Same cursor fix as getFollowers: use the last RETURNED row.
+      const hasMore = follows.length > limit;
+      const page = hasMore ? follows.slice(0, limit) : follows;
+      const nextCursor = hasMore ? page[page.length - 1].id : null;
+      const items = page.map((f) => ({
         ...f.followee,
         relationship: f.followeeId === viewerId
           ? { isSelf: true, isFollowing: false }

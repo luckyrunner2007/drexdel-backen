@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { prisma } from '../config/db';
 import { logger } from '../config/logger';
 import { chatBroker } from '../websocket/chatBroker';
-import { supabaseAdmin, getSupabaseBucket, buildStoragePath } from '../config/supabase';
+import { verifyRoomAccess as verifyChatRoomAccess } from '../services/chatAccess';
+import { buildIceServers } from '../services/iceServers';
+import { supabaseAdmin, getSupabaseBucket, buildStoragePath, IMAGE_MIME_TYPES, VIDEO_MIME_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES } from '../config/supabase';
 
 /**
  * PROJECT DREXDEL - REAL-TIME CHAT REST CONTROLLER
@@ -16,8 +18,9 @@ import { supabaseAdmin, getSupabaseBucket, buildStoragePath } from '../config/su
  * and consistent with the socket path.
  *
  * Rooms are event-scoped and ticket-gated: a user may only read/send in a
- * room (roomId format "event_{eventId}") when they hold a BOOKED ticket
- * for that event. This mirrors chatBroker.verifyRoomAccess.
+ * room (roomId format "event_{eventId}") when they hold a BOOKED ticket for
+ * that event AND the event is live-eligible. Both delivery paths resolve that
+ * rule through the shared services/chatAccess module.
  */
 
 // Validation schemas
@@ -58,23 +61,18 @@ export const chatMediaUploadSchema = z.object({
   fileSize: z.number().int().positive().optional(),
 });
 
-function extractEventId(roomId: string): string | null {
-  return roomId.startsWith('event_') ? roomId.slice('event_'.length) : null;
-}
-
 class ChatController {
   /**
-   * Resolve the gateway: REST routes enforce the same ticket rule that the
-   * socket broker does, so the two delivery paths never diverge.
+   * Resolve the gateway. Delegates to the shared `services/chatAccess` module
+   * so the REST and socket delivery paths enforce the identical rule: a BOOKED
+   * ticket AND a live-eligible (PUBLISHED/COMPLETED) event.
+   *
+   * This previously duplicated just the ticket check, omitting the event
+   * status gate — so a CANCELLED event's room stayed fully readable and
+   * writable over REST even though the socket refused to join it.
    */
   private async verifyRoomAccess(userId: string, roomId: string): Promise<boolean> {
-    const eventId = extractEventId(roomId);
-    if (!eventId) return false;
-
-    const ticket = await prisma.ticket.findFirst({
-      where: { userId, eventId, status: 'BOOKED' as any },
-    });
-    return !!ticket;
+    return verifyChatRoomAccess(userId, roomId);
   }
 
   /** GET /v1/chat/rooms - list bond rooms the user has access to. */
@@ -198,6 +196,12 @@ class ChatController {
         },
       });
 
+      // REST sends (what the mobile client uses for room messages) must reach
+      // the room socket too, otherwise peers only see the message on their next
+      // refetch. Mirrors the socket `send_message` path, which emits the same
+      // `new_message` payload.
+      chatBroker.broadcastToRoom(roomId, 'new_message', message).catch(() => {});
+
       res.status(201).json({ success: true, message });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Send message error');
@@ -264,6 +268,12 @@ class ChatController {
         include: { sender: { select: { id: true, name: true } } },
       });
 
+      // Vote tallies must reach the room live, not just the voter's own
+      // optimistic UI.
+      chatBroker.broadcastToRoom(roomId, 'poll_voted', {
+        roomId, messageId: message.id, poll: updated.pollData,
+      }).catch(() => {});
+
       res.status(200).json({ success: true, updatedPoll: updated.pollData });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Cast poll vote error');
@@ -319,6 +329,12 @@ class ChatController {
         data: { reactions: updatedReactions },
         include: { sender: { select: { id: true, name: true } } },
       });
+
+      // Other members need this live: without the broadcast a reaction only
+      // appears for whoever tapped, on their next refetch.
+      chatBroker.broadcastToRoom(roomId, 'message_reaction', {
+        roomId, messageId: message.id, reactions: updated.reactions,
+      }).catch(() => {});
 
       res.status(200).json({ success: true, reactions: updated.reactions });
     } catch (error) {
@@ -436,10 +452,10 @@ class ChatController {
       const body = (req as any).validatedBody || chatMediaUploadSchema.parse(req.body);
 
       const ALLOWED_MIME_TYPES: Record<string, string[]> = {
-        IMAGE: ['image/jpeg', 'image/png', 'image/webp', 'image/heic'],
-        VIDEO: ['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'],
+        IMAGE: IMAGE_MIME_TYPES,
+        VIDEO: VIDEO_MIME_TYPES,
       };
-      const MAX_SIZE: Record<string, number> = { IMAGE: 15 * 1024 * 1024, VIDEO: 100 * 1024 * 1024 };
+      const MAX_SIZE: Record<string, number> = { IMAGE: MAX_IMAGE_BYTES, VIDEO: MAX_VIDEO_BYTES };
 
       if (!ALLOWED_MIME_TYPES[body.mediaType].includes(body.mimeType)) {
         res.status(400).json({ error: 'Invalid file type. Allowed: ' + ALLOWED_MIME_TYPES[body.mediaType].join(', ') });
@@ -451,7 +467,8 @@ class ChatController {
       }
 
       const tempId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-      const fileKey = buildStoragePath(`chat/${userId}`, tempId, body.filename);
+      // Extension derived from the validated mimeType (never the filename).
+      const fileKey = buildStoragePath(`chat/${userId}`, tempId, body.mimeType);
       const bucket = getSupabaseBucket();
       if (!supabaseAdmin) {
         res.status(503).json({ error: 'Media storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.' });
@@ -464,7 +481,14 @@ class ChatController {
         return;
       }
 
-      res.status(200).json({ uploadUrl: data.signedUrl, fileKey, bucket });
+      // Same contract as the post path: the signed URL carries its own upload
+      // token; a separate `token` is forwarded when present but never required.
+      res.status(200).json({
+        uploadUrl: data.signedUrl,
+        ...(data.token ? { token: data.token } : {}),
+        fileKey,
+        bucket,
+      });
     } catch (error) {
       logger.error({ err: error, path: req.path }, 'Chat media upload session error');
       res.status(500).json({ error: 'Failed to create upload session' });

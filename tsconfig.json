@@ -1,16 +1,24 @@
 {
   "compilerOptions": {
-    "target": "ES2018",
-    "module": "Preserve",
-    "moduleResolution": "Bundler",
-    "jsx": "react-jsx",
+    "target": "ES2020",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "src",
+    "outDir": "dist",
     "strict": true,
-    "noEmit": true,
-    "lib": ["es2015"],
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "noUnusedLocals": true
+    "forceConsistentCasingInFileNames": true
   },
-  "exclude": ["remotion.config.ts"]
+  "include": ["src/**/*.ts"],
+  "ts-node": {
+    // ts-node compiles modules on demand and, by default, IGNORES `files` /
+    // `include`, so ambient declarations outside the import graph were never
+    // loaded — the global `Express.Request.user` augmentation lives in
+    // src/middleware/auth.ts, which paymentController never imports. That made
+    // `npm run dev` / `dev:worker` / `start:worker` die with
+    // "TS2339: Property 'user' does not exist" while `tsc --noEmit` passed
+    // (tsc compiles the whole include set). Load the full set in ts-node too.
+    "files": true
+  }
 }

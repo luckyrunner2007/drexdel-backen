@@ -1,6 +1,6 @@
 -- Global client-side error reporting (React Native ErrorBoundary -> dev triage)
 CREATE TABLE IF NOT EXISTS "ErrorReport" (
-    "id" TEXT NOT NULL DEFAULT cuid(),
+        "id" TEXT NOT NULL,
     "userId" TEXT,
     "message" TEXT NOT NULL,
     "stack" TEXT,

@@ -1,14 +1,22 @@
 /**
- * PROJECT DREXDEL - CRYPTOGRAPHIC OFFLINE TICKET GENERATION WORKER
+ * PROJECT DREXDEL - CRYPTOGRAPHIC TICKET DELIVERY WORKER
  * FILE: drexdel-backend/src/workers/ticketWorker.ts
+ *
+ * Consumes `drexdel-ticket-generation` jobs emitted by PaymentController.
+ *issueTicket and, for every job:
+ *   1. Re-signs the ticket with the REAL time-synced HMAC generator
+ *      (src/services/ticketSecurity.ts — same format the gate scanner verifies).
+ *   2. Persists the fresh signature on the Ticket row (wallet always re-mints
+ *      on open too, so this keeps stored data canonical).
+ *   3. Dispatches the pass to the user's device via push notification.
  */
 
 import { Queue, Worker, Job } from 'bullmq';
-import { EncryptedTicket } from '../@types/drexdel_app_types';
 import { getRedisConnection } from '../config/redis';
-import { randomUUID } from 'crypto';
-
-const qrCryptoSigner = { generateTimeSyncedSignature: (_: any, seed: string) => `SIGNED:${seed}` };
+import { prisma } from '../config/db';
+import { logger } from '../config/logger';
+import { generateTicketSignature, TicketSignaturePayload } from '../services/ticketSecurity';
+import { sendPushToUser } from '../services/pushService';
 
 // 1. INITIALIZE THE CRYPTO WORKER QUEUE CHANNEL
 export const ticketGenerationQueue = new Queue('drexdel-ticket-generation', {
@@ -28,55 +36,49 @@ interface TicketGenerationPayload {
   secretSeed: string; // The private hash key baked into that specific user's ticket profile
 }
 
-console.log('[Ticket Worker] Cryptographic processing queue channel initialized.');
-
 // 2. BUILD THE REUSABLE CRYPTO COMPILATION WORKER POOL
 export const ticketGenerationWorker = new Worker(
   'drexdel-ticket-generation',
   async (job: Job<TicketGenerationPayload>) => {
     const payload = job.data;
-    console.log(`[Crypto Worker ${process.pid}] Compiling cryptographic signatures for job #${job.id}`);
+    logger.info({ jobId: job.id, ticketId: payload.ticketId }, 'Signing + delivering ticket');
 
-    const signerPayload = {
+    const signerPayload: TicketSignaturePayload = {
       ticketId: payload.ticketId,
       userId: payload.userId,
       eventId: payload.eventId,
-      tierId: payload.tierId
-    };
-
-    // 3. RUN PURE POLYNOMIAL MATHEMATICAL SIGNING HASHES
-    // This utilizes the exact same script logic we created in src/utils/qrCryptoSigner.ts.
-    // It captures the active 30-second time block and generates the unrepeatable offline envelope signature.
-    const signedAuthEnvelope = qrCryptoSigner.generateTimeSyncedSignature(signerPayload, payload.secretSeed);
-
-    // 4. STRUCTURE THE COMPLIANT OFFLINE DATA MODEL PACKET
-    const finalizedTicket: EncryptedTicket = {
-      id: payload.ticketId,
-      eventId: payload.eventId,
-      userId: payload.userId,
       tierId: payload.tierId,
-      purchaseTimestamp: new Date().toISOString(),
-      cryptographicToken: payload.secretSeed, // Local sync token seed stored safely on device
-      qrCodeString: signedAuthEnvelope,      // The generated high-security master fingerprint hash
-      status: 'booked'
     };
 
-    // 5. ATOMIC DOWNSTREAM BROADCAST AND DISPATCH RAILS
-    // A) Writes the record to the permanent cloud PostgreSQL database logs for archiving.
-    // B) Blasts the payload directly to the device cache using the real-time live connection streams.
-    await dispatchFinalizedTicketToUserDevice(finalizedTicket);
+    // 3. REAL TIME-SYNCED SIGNATURE (30s rotating HMAC, gate-scan compatible).
+    const signedAuthEnvelope = generateTicketSignature(signerPayload, payload.secretSeed);
+
+    // 4. Persist the canonical signature on the permanent Ticket row.
+    await prisma.ticket.update({
+      where: { id: payload.ticketId },
+      data: { qrCodeString: signedAuthEnvelope },
+    });
+
+    // 5. DISPATCH: push the pass straight to the user's device.
+    const event = await prisma.event.findUnique({
+      where: { id: payload.eventId },
+      select: { title: true },
+    });
+    const eventTitle = event?.title || 'your event';
+
+    await sendPushToUser(payload.userId, {
+      title: '🎟️ Your ticket is ready',
+      body: `Your pass for ${eventTitle} is in your wallet. Show the rotating QR at the gate.`,
+      data: { type: 'ticket_delivered', ticketId: payload.ticketId, eventId: payload.eventId },
+    });
+
+    logger.info(
+      { ticketId: payload.ticketId, userId: payload.userId, eventId: payload.eventId },
+      'Ticket signed, persisted, and dispatched'
+    );
   },
   {
     connection: getRedisConnection(),
-    concurrency: 100, // Massive Concurrency: Handles 100 mathematical encryption hashes concurrently per CPU node
+    concurrency: 100,
   }
 );
-
-/**
- * Pushes the encrypted asset payload straight down to the user's phone database storage
- */
-async function dispatchFinalizedTicketToUserDevice(ticket: EncryptedTicket): Promise<void> {
-  console.log(`[Cloud Dispatcher] Streaming cryptographic envelope [${ticket.id}] to frontend app wallet structures.`);
-  // In production, this uses your socket architecture or push mechanisms to instantly update the user interface screen:
-  // io.to(`user_room_${ticket.userId}`).emit('ticket_delivered_offline_vault', ticket);
-}

@@ -2,16 +2,30 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../config/db';
 import { logger } from '../config/logger';
-import { supabaseAdmin, getSupabaseBucket, buildStoragePath, isImageMime, isVideoMime } from '../config/supabase';
+import {
+  supabaseAdmin,
+  getSupabaseBucket,
+  buildStoragePath,
+  IMAGE_MIME_TYPES,
+  VIDEO_MIME_TYPES,
+  MAX_IMAGE_BYTES,
+  MAX_VIDEO_BYTES,
+  verifyOwnedUpload,
+  resolvePostMedia,
+} from '../config/supabase';
+import { isBlockedEitherWay, getBlockedUserIdsFor } from '../services/blockGuard';
 
+// Single source of truth for the media allowlists lives in config/supabase.ts
+// (mirrored by supabase/bucket-setup.sql). Referenced without spreading so a
+// suite that stubs this module cannot crash the module graph at load time.
 const ALLOWED_MIME_TYPES = {
-  IMAGE: ['image/jpeg', 'image/png', 'image/webp', 'image/heic'],
-  VIDEO: ['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'],
+  IMAGE: IMAGE_MIME_TYPES,
+  VIDEO: VIDEO_MIME_TYPES,
 };
 
 const MAX_FILE_SIZE = {
-  IMAGE: 15 * 1024 * 1024,  // 15MB
-  VIDEO: 100 * 1024 * 1024  // 100MB
+  IMAGE: MAX_IMAGE_BYTES,
+  VIDEO: MAX_VIDEO_BYTES,
 };
 import { requireAuth } from '../middleware/auth';
 
@@ -73,7 +87,10 @@ export class PostController {
         }
       }
       const tempPostId = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
-      const fileKey = buildStoragePath(userId, tempPostId, body.filename);
+      // Extension comes from the validated mimeType — the client filename is
+      // never part of the key (previously `filename.split('.').pop()` let a
+      // caller declare image/jpeg while storing an `.html`/`.exe` object).
+      const fileKey = buildStoragePath(userId, tempPostId, body.mimeType);
       const bucket = getSupabaseBucket();
       if (!supabaseAdmin) {
         res.status(503).json({ error: 'Media storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.' });
@@ -85,7 +102,18 @@ export class PostController {
         res.status(500).json({ error: 'Failed to create upload session' });
         return;
       }
-      res.status(200).json({ uploadUrl: data.signedUrl, fileKey, bucket });
+      // The signed UPLOAD url carries its own `?token=<JWT>` (scope "upload")
+      // and Storage accepted a plain PUT against it during the live rehearsal
+      // with NO extra Authorization header. `token` is therefore forwarded
+      // when Supabase returns it (it enables the TUS `x-signature` path) but is
+      // NOT required, so a missing field must not fail the session — hard-failing
+      // here would break every upload if Supabase ever stops returning it.
+      res.status(200).json({
+        uploadUrl: data.signedUrl,
+        ...(data.token ? { token: data.token } : {}),
+        fileKey,
+        bucket,
+      });
     } catch (err) {
       logger.error({ err, path: req.path }, 'Upload session error');
       res.status(500).json({ error: 'Failed to create upload session' });
@@ -101,6 +129,12 @@ export class PostController {
       const where: any = { isSoftDeleted: false, status: 'PUBLISHED' };
       if (req.query.eventId) where.eventId = String(req.query.eventId);
       if (req.query.mediaType) where.mediaType = String(req.query.mediaType).toUpperCase();
+      // A block hides the other party in BOTH directions, so a blocked user
+      // must vanish from the feed too — otherwise the blocker still receives
+      // their content on every page load, which is the whole point of blocking.
+      // One query for the whole set (no per-post lookup).
+      const blockedIds = await getBlockedUserIdsFor(viewerId);
+      if (blockedIds.length) where.userId = { notIn: blockedIds };
       const [posts, total] = await Promise.all([
         prisma.post.findMany({ where, orderBy: { createdAt: 'desc' }, skip, take: limit, include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } }, event: { select: { id: true, title: true, date: true } } } }),
         prisma.post.count({ where }),
@@ -116,7 +150,9 @@ export class PostController {
       const commentsByPost = new Map(commentsCountMap.map(c => [c.postId, c._count._all]));
       const likesCountByPost = new Map(likesCountMap.map(c => [c.postId, c._count._all]));
       const myLikeSet = new Set(myLikes.map(l => l.postId));
-      const result = posts.map(p => ({ ...p, likesCount: likesCountByPost.get(p.id) || 0, commentsCount: commentsByPost.get(p.id) || 0, isLiked: myLikeSet.has(p.id), likes: undefined }));
+      const mapped = posts.map(p => ({ ...p, likesCount: likesCountByPost.get(p.id) || 0, commentsCount: commentsByPost.get(p.id) || 0, isLiked: myLikeSet.has(p.id), likes: undefined }));
+      // Storage keys -> temporary signed URLs so <Image uri> can render them.
+      const result = await resolvePostMedia(mapped);
       res.status(200).json({ success: true, data: result, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: skip + result.length < total } });
     } catch (err) {
       logger.error({ err, path: req.path }, 'Feed error');
@@ -129,12 +165,16 @@ export class PostController {
       const viewerId = (req as any).user.sub;
       const post = await prisma.post.findFirst({ where: { id: String(req.params.id), isSoftDeleted: false }, include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } }, event: { select: { id: true, title: true, date: true } } } });
       if (!post) { res.status(404).json({ error: 'Post not found' }); return; }
-      const [likesCount, commentsCount, isLiked] = await Promise.all([
+      const [likesCount, commentsCount, isLiked, savesCount, isSaved] = await Promise.all([
         prisma.like.count({ where: { postId: post.id } }),
         prisma.comment.count({ where: { postId: post.id, isSoftDeleted: false } }),
         prisma.like.findFirst({ where: { postId: post.id, userId: viewerId } }),
+        prisma.savedPost.count({ where: { postId: post.id } }),
+        prisma.savedPost.findFirst({ where: { postId: post.id, userId: viewerId } }),
       ]);
-      res.status(200).json({ success: true, data: { ...post, likesCount, commentsCount, isLiked: !!isLiked } });
+      const payload = { ...post, likesCount, commentsCount, isLiked: !!isLiked, savesCount, isSaved: !!isSaved };
+      const [resolved] = await resolvePostMedia([payload]);
+      res.status(200).json({ success: true, data: resolved });
     } catch (err) {
       logger.error({ err, path: req.path }, 'Get post error');
       res.status(500).json({ error: 'Failed to load post' });
@@ -145,9 +185,18 @@ export class PostController {
     try {
       const userId = (req as any).user.sub;
       const body = (req as any).validatedBody || createPostSchema.parse(req.body);
-      if (!isImageMime('') && !isVideoMime('')) { /* validation already done */ }
+      // Upload-completion gate: the media must be an owned storage key whose
+      // object actually exists in the bucket (and respects the size ceiling).
+      // A string that merely "looks like a URL" is no longer enough — this is
+      // what ties POST /v1/posts back to a completed signed upload session.
+      const verification = await verifyOwnedUpload(userId, body.mediaUrl, body.mediaType);
+      if (!verification.ok) {
+        res.status(verification.httpStatus).json({ error: verification.message });
+        return;
+      }
       const post = await prisma.post.create({ data: { userId, mediaUrl: body.mediaUrl, mediaType: body.mediaType, thumbnailUrl: body.thumbnailUrl || null, durationSeconds: body.durationSeconds || null, caption: body.caption, eventId: body.eventId || null, isPastEventMemory: body.isPastEventMemory || false, isUpcomingEventReel: body.isUpcomingEventReel || false, status: 'PUBLISHED' }, include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } } } });
-      res.status(201).json({ success: true, data: post });
+      const [resolved] = await resolvePostMedia([post]);
+      res.status(201).json({ success: true, data: resolved });
     } catch (err) {
       logger.error({ err, path: req.path }, 'Create post error');
       res.status(500).json({ error: 'Failed to create post' });
@@ -287,6 +336,17 @@ export class PostController {
       if (post.userId !== userId) { res.status(403).json({ error: 'Not authorized' }); return; }
       const update: any = { isEdited: true, editedAt: new Date() };
       if (body.caption !== undefined) update.caption = body.caption;
+      // Re-run upload verification whenever the media reference or its type
+      // changes: the new (url, type) pair must be an owned, existing object.
+      if (body.mediaUrl !== undefined || body.mediaType !== undefined) {
+        const nextMediaUrl = body.mediaUrl !== undefined ? body.mediaUrl : post.mediaUrl;
+        const nextMediaType = (body.mediaType !== undefined ? body.mediaType : post.mediaType) as 'IMAGE' | 'VIDEO';
+        const verification = await verifyOwnedUpload(userId, nextMediaUrl, nextMediaType);
+        if (!verification.ok) {
+          res.status(verification.httpStatus).json({ error: verification.message });
+          return;
+        }
+      }
       if (body.mediaUrl) update.mediaUrl = body.mediaUrl;
       if (body.mediaType) update.mediaType = body.mediaType;
       if (body.thumbnailUrl) update.thumbnailUrl = body.thumbnailUrl;
@@ -298,7 +358,8 @@ export class PostController {
         data: update,
         include: { user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } }, event: { select: { id: true, title: true, date: true } } },
       });
-      res.status(200).json({ success: true, data: edited });
+      const [resolved] = await resolvePostMedia([edited]);
+      res.status(200).json({ success: true, data: resolved });
     } catch (err) {
       logger.error({ err, path: req.path }, 'Edit post error');
       res.status(500).json({ error: 'Failed to edit post' });
@@ -383,11 +444,73 @@ export class PostController {
         }),
         prisma.savedPost.count({ where: { userId: viewerId, post: { isSoftDeleted: false } } }),
       ]);
-      const posts = saves.map((s: any) => s.post);
+      const posts = await resolvePostMedia(saves.map((s: any) => s.post));
       res.status(200).json({ success: true, data: posts, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: skip + posts.length < total } });
     } catch (err) {
       logger.error({ err, path: req.path }, 'List saved posts error');
       res.status(500).json({ error: 'Failed to load saved posts' });
+    }
+  }
+
+  /**
+   * GET /v1/admin/posts/reports — admin moderation queue for reported posts.
+   *
+   * `POST /v1/posts/:id/report` persists reports and flags the post
+   * (`isReported`), but without a read surface nothing ever consumes them, so
+   * the flag is write-only. This closes that loop: the reported post and its
+   * author come back with every report so an admin can act on them.
+   *
+   * Query: `postId` (optional, single-post view), `page`, `limit`.
+   * Guarded by `requireRole('ADMIN')` at the route (mirrors
+   * GET /v1/admin/events).
+   */
+  async adminListPostReports(req: Request, res: Response): Promise<void> {
+    try {
+      const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
+      const skip = (page - 1) * limit;
+      const where: any = {};
+      if (req.query.postId) where.postId = String(req.query.postId);
+      // Queue split (C3): default 'open' = undecided work only; ?status=all
+      // shows resolved history, ?status=resolved the archive.
+      const status = String(req.query.status || 'open').toLowerCase();
+      if (status === 'open') where.resolvedAt = null;
+      else if (status === 'resolved') where.resolvedAt = { not: null };
+      else if (status !== 'all') {
+        res.status(400).json({ error: 'Invalid status. Allowed: open, resolved, all' });
+        return;
+      }
+      // Oldest-first: a moderation queue is worked in arrival order.
+      const [reports, total] = await Promise.all([
+        prisma.postReport.findMany({
+          where,
+          orderBy: { createdAt: 'asc' },
+          skip,
+          take: limit,
+          select: {
+            id: true, postId: true, userId: true, reason: true, details: true, createdAt: true,
+            // C3 resolution audit — lets the console show decided vs pending.
+            resolvedAt: true, resolution: true, resolutionNote: true, resolvedByUserId: true,
+            post: {
+              select: {
+                id: true, mediaUrl: true, mediaType: true, caption: true,
+                isSoftDeleted: true, isReported: true, createdAt: true,
+                user: { select: { id: true, name: true, username: true, avatarUrl: true, isVerified: true } },
+              },
+            },
+          },
+        }),
+        prisma.postReport.count({ where }),
+      ]);
+      // Reports embed a post; sign its media key so the queue is reviewable
+      // (a moderator must be able to actually see what was reported).
+      const withMedia = await resolvePostMedia(reports.map((r: any) => r.post));
+      const postsById = new Map(withMedia.map((p: any) => [p.id, p]));
+      const data = reports.map((r: any) => ({ ...r, post: postsById.get(r.postId) }));
+      res.status(200).json({ success: true, data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasMore: skip + data.length < total } });
+    } catch (err) {
+      logger.error({ err, path: req.path }, 'Admin list post reports error');
+      res.status(500).json({ error: 'Failed to load post reports' });
     }
   }
 }

@@ -6,7 +6,14 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
-  schemas  = ["public", "auth"]
+  // ONLY the app's own schema. Every model below is @@schema("public").
+  // `auth` was previously listed here, which made Prisma treat Supabase's
+  // managed Auth schema (auth.users, auth.identities, auth.sessions,
+  // auth.mfa_*, oauth_authorizations, ...) as "unmodelled objects it owns" —
+  // so `prisma migrate diff`/`dev`/`db push` generated 27 DROP TABLE and 24
+  // DROP CONSTRAINT statements against it. Supabase Auth is not ours to
+  // manage; Supabase's own REST/admin path (supabase-js) is used instead.
+  schemas  = ["public"]
 }
 
 // ============================================
@@ -31,6 +38,23 @@ model User {
   isAccountLocked   Boolean   @default(false)
   failedLoginAttempts Int     @default(0)
   lockedUntil       DateTime?
+
+  // C3 admin console: admin-initiated ban audit. Distinct from account
+  // DELETION, which anonymizes the row and sets passwordHash='DELETED'
+  // (deleted rows are never restorable — adminController refuses both).
+  bannedAt       DateTime?
+  bannedReason   String?   @db.Text
+  bannedByUserId String?
+
+  // M6: durable verification state (previously Redis-only, lost on restart).
+  emailVerifiedAt   DateTime?
+  phoneVerifiedAt   DateTime?
+
+  // M8: per-user token version for instant global JWT revocation. Bumped on
+  // password change/reset and account deletion so every previously issued
+  // 24h access token (on ANY device) is rejected immediately — no token
+  // enumeration needed. requireAuth compares the token's `ver` claim.
+  tokenVersion      Int       @default(0)
   
   // RELATIONS (back-relations added)
   organizedEvents   Event[]         // <-- ADDED: Event.organizer points here
@@ -52,6 +76,7 @@ model User {
   reportsReceived     UserReport[] @relation("ReportedUser")
      userReports          UserReport[] @relation("UserReports")
    errorReports          ErrorReport[]
+   staffCodesCreated     StaffCode[]     // <-- ADDED: StaffCode.createdBy points here
   
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
@@ -126,12 +151,21 @@ model Event {
   ticketTiers     TicketTier[]
   tickets         Ticket[]        // <-- ADDED: Ticket.event points here
   payments        Payment[]       // <-- ADDED: Payment.event points here
+  staffCodes      StaffCode[]     // <-- ADDED: StaffCode.event points here
   /// Back-relation: media posts attached to this event (past memories or upcoming reels).
   posts             Post[]
   
   totalCapacity   Int       @default(0)
   ticketsSold     Int       @default(0)
   grossRevenue    Decimal   @default(0) @db.Decimal(12, 2)
+
+  // Publication / moderation workflow (M9). Casual users create events that
+  // land in PENDING_REVIEW; trusted ORGANISER/ADMIN accounts publish directly.
+  // Admins approve (→ PUBLISHED) or reject (→ DRAFT + reason) from the queue.
+  submittedForReviewAt DateTime?
+  reviewedAt           DateTime?
+  reviewedByUserId     String?
+  moderationNote       String?   @db.Text
   
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -140,11 +174,17 @@ model Event {
   
   
   
+// M1: organizer dashboard + discovery hot paths.
+  @@index([organizerId])
+  @@index([date, status])
+  // M9: moderation queue scan (status + FIFO by submission time).
+  @@index([status, submittedForReviewAt])
   @@schema("public")
 }
 
 enum EventStatus {
   DRAFT
+  PENDING_REVIEW
   PUBLISHED
   CANCELLED
   COMPLETED
@@ -209,8 +249,35 @@ model Ticket {
   updatedAt         DateTime  @updatedAt
 
   
+// M7: wallet list (userId) and gate-scan hot path (eventId, status).
+  @@index([userId])
+  @@index([eventId, status])
   
   
+  @@schema("public")
+}
+
+// ============================================
+// STAFF ACCESS CODES (Gate keepers / Bouncers)
+// ============================================
+// Short-lived, single-event authorisation tokens issued by an event's
+// organiser to gate staff so they can operate the offline QR-scanning layout
+// without ever seeing revenue figures.
+model StaffCode {
+  id            String    @id @default(cuid())
+  eventId       String
+  event         Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  code          String    @unique
+  title         String
+  createdById   String
+  createdBy     User      @relation(fields: [createdById], references: [id])
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([eventId])
+  @@index([createdById])
+  @@index([code])
   @@schema("public")
 }
 
@@ -258,6 +325,17 @@ model Payment {
   
   refundedAmount  Decimal?  @db.Decimal(10, 2)
   refundedAt      DateTime?
+// M5: refund / dispute audit trail (no audit fields existed for chargebacks).
+  refundedByUserId String?
+  refundReason    String?
+  disputeReason   String?
+  disputedAt      DateTime?
+
+  // M1: hot query paths used by checkout, status polling and reconciliation.
+  @@index([userId])
+  @@index([eventId])
+  @@index([status])
+  @@index([userId, status])
   
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -390,6 +468,9 @@ model Message {
   
   
   
+// M1: chat history queries (room + DM thread, soft-delete filtered).
+  @@index([roomId])
+  @@index([conversationId])
   @@schema("public")
 }
 
@@ -412,6 +493,10 @@ model UserAttendedEvent {
   eventId     String
   checkedInAt DateTime @default(now())
   ticketId    String?
+checkedInByUserId String? // M4: who scanned / verified the attendance
+
+  @@index([userId])
+  @@index([eventId])
   
   @@unique([userId, eventId])
   
@@ -505,6 +590,9 @@ model Post {
   
   
   
+// M1: event memory reels + user timeline feed.
+  @@index([eventId])
+  @@index([userId, status])
   
   
   @@schema("public")
@@ -581,7 +669,15 @@ model PostReport {
   details   String?  @db.Text
   createdAt DateTime @default(now())
 
+  // C3 admin console: resolution audit. A report stays OPEN until an admin
+  // resolves it (removed | dismissed), so the queue can split open/resolved.
+  resolvedAt       DateTime?
+  resolution       String?  @db.Text
+  resolutionNote   String?  @db.Text
+  resolvedByUserId String?
+
   @@index([postId])
+  @@index([resolvedAt])
   @@index([userId])
   @@schema("public")
 }
@@ -597,7 +693,14 @@ model UserReport {
   details   String?  @db.Text
   createdAt DateTime @default(now())
 
+  // C3 admin console: same resolution audit as PostReport (banned | dismissed).
+  resolvedAt       DateTime?
+  resolution       String?  @db.Text
+  resolutionNote   String?  @db.Text
+  resolvedByUserId String?
+
   @@index([userId])
+  @@index([resolvedAt])
   @@index([targetId])
   @@schema("public")
 }
