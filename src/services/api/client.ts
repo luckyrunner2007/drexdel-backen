@@ -15,7 +15,7 @@ export interface AuthPayload {
   user: { id: string; email: string; name: string; role: string };
 }
 
-import { API_BASE_URL } from '../../config/env';
+import { API_BASE_URL } from '../../config/clientEnv';
 
 class DrexdelApiClient {
   private readonly apiBaseUrl = API_BASE_URL;

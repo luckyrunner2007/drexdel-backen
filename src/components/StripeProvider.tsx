@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import { STRIPE_PUBLISHABLE_KEY } from '../config/env';
+import { STRIPE_PUBLISHABLE_KEY } from '../config/clientEnv';
 
 interface StripeContextType {
   publishableKey: string | null;

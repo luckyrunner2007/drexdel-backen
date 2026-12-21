@@ -16,7 +16,7 @@ const REQUIRED: Record<string, string> = {
 
 const TURN_KEYS = ['EXPO_PUBLIC_TURN_URL', 'EXPO_PUBLIC_TURN_USERNAME', 'EXPO_PUBLIC_TURN_CREDENTIAL'];
 
-/** Load a fresh copy of config/env with the given EXPO_PUBLIC_* values applied. */
+/** Load a fresh copy of config/clientEnv with the given EXPO_PUBLIC_* values applied. */
 function loadEnv(turn: Record<string, string | undefined>): any {
   const saved: Record<string, string | undefined> = {};
   const apply = (k: string, v: string | undefined) => {
@@ -29,7 +29,7 @@ function loadEnv(turn: Record<string, string | undefined>): any {
 
   let mod: any;
   jest.isolateModules(() => {
-    mod = require('../src/config/env');
+    mod = require('../src/config/clientEnv');
   });
 
   [...TURN_KEYS, ...Object.keys(REQUIRED)].forEach((k) => {

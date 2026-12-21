@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { API_BASE_URL } from '../config/env';
+import { API_BASE_URL } from '../config/clientEnv';
 
 // Uses the shared environment config. Set EXPO_PUBLIC_API_BASE_URL in .env
 // to point at the correct backend for each environment.
