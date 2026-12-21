@@ -10,7 +10,30 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"],
+  "include": [
+    "src/app.ts",
+    "src/@types/**/*.ts",
+    "src/config/**/*.ts",
+    "src/controllers/**/*.ts",
+    "src/middleware/**/*.ts",
+    "src/models/**/*.ts",
+    "src/services/**/*.ts",
+    "src/utils/**/*.ts",
+    "src/websocket/**/*.ts",
+    "src/workers/**/*.ts"
+  ],
+  "exclude": [
+    "src/components",
+    "src/hooks",
+    "src/screens",
+    "src/Root.tsx",
+    "src/Composition.tsx",
+    "src/index.ts",
+    "src/config/clientEnv.ts",
+    "src/services/api",
+    "src/services/native",
+    "src/services/api.js"
+  ],
   "ts-node": {
     // ts-node compiles modules on demand and, by default, IGNORES `files` /
     // `include`, so ambient declarations outside the import graph were never
