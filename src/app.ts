@@ -65,6 +65,12 @@ app.use(compression());
 // original scheme.
 if (process.env.NODE_ENV === 'production' && process.env.ENFORCE_HTTPS !== 'false') {
   app.use((req, res, next) => {
+    // Railway's healthcheck probes over plain HTTP with no X-Forwarded-Proto;
+    // redirecting it (301) makes the deploy fail.
+    if (req.path === '/health') {
+      next();
+      return;
+    }
     const proto = req.headers['x-forwarded-proto'] || req.protocol;
     if (proto === 'http') {
       const host = req.headers.host;
