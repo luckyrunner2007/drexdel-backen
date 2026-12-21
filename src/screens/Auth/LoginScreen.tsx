@@ -8,13 +8,30 @@ import {
   Dimensions, 
   ActivityIndicator, 
   KeyboardAvoidingView, 
-  Platform, 
   ScrollView 
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useUser } from '../../state/UserContext';
+import type { LoginFailureReason } from '../../state/UserContext';
 
 const { height } = Dimensions.get('window');
+
+/**
+ * One message per failure reason.
+ *
+ * This screen previously printed "Invalid credentials. Please try again." for
+ * EVERY failed attempt, because `loginUser` only returned a boolean. Users were
+ * told their password was wrong during backend outages, while the app was
+ * pointed at a dead port, and even after a *successful* authentication whose
+ * local session save had failed — prompting repeated retries that can lock an
+ * account. Each reason now says what is actually wrong.
+ */
+const FAILURE_COPY: Record<LoginFailureReason, string> = {
+  invalid: 'Invalid credentials. Please try again.',
+  unreachable: 'Cannot reach the Drexdel servers. Check your connection and try again.',
+  busy: 'The servers are busy right now. Please wait a moment and try again.',
+  session: 'You were signed in, but this device could not save your session. Please try again.',
+};
 
 export const LoginScreen: React.FC = () => {
   const router = useRouter();
@@ -36,9 +53,12 @@ export const LoginScreen: React.FC = () => {
     setIsSubmitting(true);
 
     try {
-      const success = await loginUser(identity.trim(), password);
-      if (!success) {
-        setErrorMessage('Invalid credentials. Please try again.');
+      const result = await loginUser(identity.trim(), password);
+      if (!result.ok) {
+        // Log the technical detail (server message / thrown error) for device
+        // debugging, but show the user the short, accurate reason.
+        console.warn('[LoginScreen] login failed:', result.reason, result.detail);
+        setErrorMessage(FAILURE_COPY[result.reason]);
         return;
       }
       router.replace('/(tabs)');
@@ -50,7 +70,7 @@ export const LoginScreen: React.FC = () => {
   return (
     <KeyboardAvoidingView 
       style={styles.masterContainer} 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={undefined}
     >
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         

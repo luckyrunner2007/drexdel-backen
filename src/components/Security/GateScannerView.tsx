@@ -8,55 +8,91 @@ import {
   FlatList, 
   Platform 
 } from 'react-native';
+import { useRouter } from 'expo-router';
+import { DrexdelEvent } from '../../@types/events';
+import { eventsApi } from '../../services/api/eventsApi';
+import { locationService } from '../../services/native/locationService';
 
 const { width } = Dimensions.get('window');
 
-// Mock data tracking regional event locations near the user's active GPS coordinates
-const RADAR_EVENTS_MOCK = [
-  { id: 'ev_rad_01', title: 'Global AI Summit 2026', category: '🤖 TECH & AI', venue: 'Kigali Convention Centre', distance: 1.4 },
-  { id: 'ev_rad_02', title: 'VVIP Backyard Karaoke Night', category: '🎤 PARTY', venue: 'David\'s Estate Garden', distance: 4.8 },
-  { id: 'ev_rad_03', title: 'Chibi Cosplay Masters Arena', category: '🦊 COSPLAY', venue: 'BK Arena', distance: 8.2 },
-  { id: 'ev_rad_04', title: 'Airtel FinTech Trade Forum', category: '💼 BUSINESS', venue: 'Marriott Ballroom', distance: 12.5 },
-  { id: 'ev_rad_05', title: 'Charity Banquet & Gala', category: '🕊️ CHARITY', venue: 'Serena Hotel Garden', distance: 24.0 },
-];
+interface RadarEvent {
+  event: DrexdelEvent;
+  distance: number;
+}
 
 export const MapRadarScreen: React.FC = () => {
-  
+  const router = useRouter();
   // State tracking the active distance radius filter constraint in kilometers
   const [radialRadius, setRadialRadius] = useState<number>(15); 
-  const [filteredRadarEvents, setFilteredRadarEvents] = useState(RADAR_EVENTS_MOCK);
+  const [radarEvents, setRadarEvents] = useState<RadarEvent[]>([]);
+  const [filteredRadarEvents, setFilteredRadarEvents] = useState<RadarEvent[]>([]);
+  const [coordinates, setCoordinates] = useState({ latitude: 0, longitude: 0 });
+  const [error, setError] = useState<string | null>(null);
 
-  // Re-run spatial calculations whenever the user adjusts their radial boundary choice
   useEffect(() => {
-    const matched = RADAR_EVENTS_MOCK.filter(event => event.distance <= radialRadius);
-    setFilteredRadarEvents(matched);
-  }, [radialRadius]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const [position, response] = await Promise.all([
+          locationService.getCurrentLocation(),
+          eventsApi.fetchAllEvents(),
+        ]);
+        if (cancelled) return;
+        setCoordinates(position);
+        if (!response.success || !response.data) {
+          setError(response.message || 'Unable to load nearby events.');
+          return;
+        }
+        const nearby = response.data
+          .filter(event => event.location.latitude !== 0 && event.location.longitude !== 0)
+          .map(event => ({
+            event,
+            distance: locationService.calculateDistanceInKm(
+              { lat: position.latitude, lng: position.longitude },
+              { lat: event.location.latitude, lng: event.location.longitude },
+            ),
+          }));
+        setRadarEvents(nearby);
+        setError(null);
+      } catch {
+        if (!cancelled) setError('Unable to load nearby events.');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
-  const renderRadarListItem = ({ item }: { item: any }) => (
+  useEffect(() => {
+    const matched = radarEvents.filter(event => event.distance <= radialRadius);
+    setFilteredRadarEvents(matched);
+  }, [radialRadius, radarEvents]);
+
+  const renderRadarListItem = ({ item }: { item: RadarEvent }) => (
     <TouchableOpacity 
       style={styles.radarCardNode}
-      onPress={() => console.log('Radar target focus item selected:', item.id)}
+      onPress={() => router.push({ pathname: `/event/${item.event.id}`, params: { eventData: JSON.stringify(item.event) } })}
       activeOpacity={0.8}
     >
       <View style={styles.cardHeaderRow}>
-        <Text style={styles.cardCategoryText}>{item.category}</Text>
+        <Text style={styles.cardCategoryText}>{item.event.category.replace('_', ' ').toUpperCase()}</Text>
         <Text style={styles.cardDistanceValue}>📍 {item.distance.toFixed(1)} km</Text>
       </View>
-      <Text style={styles.cardTitleText} numberOfLines={1}>{item.title}</Text>
-      <Text style={styles.cardVenueText}>At {item.venue}</Text>
+      <Text style={styles.cardTitleText} numberOfLines={1}>{item.event.title}</Text>
+      <Text style={styles.cardVenueText}>At {item.event.location.venueName}</Text>
     </TouchableOpacity>
   );
 
   return (
     <View style={styles.masterRadarContainer}>
       
-      {/* 1. MAP VISUALIZATION ANCHOR PLACEHOLDER BOX */}
-      <View style={styles.mapVisualMockCanvas}>
+      {/* 1. MAP VISUALIZATION ANCHOR */}
+      <View style={styles.mapVisualCanvas}>
         <Text style={styles.mapRadarPingIcon}>🛰️</Text>
         <Text style={styles.mapCanvasPlaceholderText}>Live GPS Radar Tracking Canvas</Text>
-        <Text style={styles.mapCanvasCoordinates}>Center Anchor: Nonko, Kigali, Rwanda</Text>
+        <Text style={styles.mapCanvasCoordinates}>
+          {coordinates.latitude ? `${coordinates.latitude.toFixed(4)}, ${coordinates.longitude.toFixed(4)}` : 'Locating device...'}
+        </Text>
         
-        {/* Visual Simulated Range Rings matching slider states */}
+        {/* Range ring matching the selected search radius */}
         <View style={[styles.radarPingRing, { width: radialRadius * 18, height: radialRadius * 18, maxWidth: width * 0.85, maxHeight: width * 0.85 }]} />
       </View>
 
@@ -89,13 +125,14 @@ export const MapRadarScreen: React.FC = () => {
 
       {/* 3. SCROLLING MATRIX LIST OF EVENTS WITHIN ACTIVE BOUNDARIES */}
       <View style={styles.feedWrapperPanel}>
+        {error ? <Text style={styles.emptyCardSubText}>{error}</Text> : null}
         <Text style={styles.resultsHeaderLabel}>
           Found {filteredRadarEvents.length} events matching your sweep area
         </Text>
         
         <FlatList
           data={filteredRadarEvents}
-          keyExtractor={item => item.id}
+          keyExtractor={item => item.event.id}
           renderItem={renderRadarListItem}
           horizontal={true}
           showsHorizontalScrollIndicator={false}
@@ -118,7 +155,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FAFAFE',
   },
-  mapVisualMockCanvas: {
+  mapVisualCanvas: {
     flex: 1,
     backgroundColor: '#E5E9F0',
     justifyContent: 'center',

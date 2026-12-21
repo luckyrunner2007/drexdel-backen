@@ -1,59 +1,48 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Dimensions } from 'react-native';
+import React, { useState, useEffect, useCallback } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Dimensions, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
+import { historyApi } from '../../services/api/historyApi';
+import { HistoryMemory } from '../../@types/events';
+import { useUser } from '../../state/UserContext';
+import { isAdminRole } from '../Admin/AdminConsoleScreen';
 
 const { width } = Dimensions.get('window');
 
-// Structuring the data keys for an attended history event node
-interface AttendedEventNode {
-  id: string;
-  title: string;
-  category: string;
-  dateAttended: string;
-  venueName: string;
-  ticketTierName: string; // e.g., "VIP", "Regular", "Free Pass"
-  isGpsVerified: boolean; // True if they physically crossed the venue geofence
-  iconBadge: string;
-}
-
-const MOCK_HISTORY_DATA: AttendedEventNode[] = [
-  {
-    id: 'hist_01',
-    title: 'Kigali Tech Expo 2026',
-    category: 'BUSINESS FORUM',
-    dateAttended: 'May 24, 2026',
-    venueName: 'Kigali Convention Centre',
-    ticketTierName: 'Regular Pass',
-    isGpsVerified: true,
-    iconBadge: '💼',
-  },
-  {
-    id: 'hist_02',
-    title: 'Rave & Rhythm House Party',
-    category: 'PARTY',
-    dateAttended: 'April 12, 2026',
-    venueName: 'David\'s Backyard Backyard',
-    ticketTierName: 'Free Entry',
-    isGpsVerified: true,
-    iconBadge: '🎤',
-  },
-  {
-    id: 'hist_03',
-    title: 'Chibi Cosplay Masters',
-    category: 'COSPLAY',
-    dateAttended: 'February 08, 2026',
-    venueName: 'BK Arena',
-    ticketTierName: 'VIP Access',
-    isGpsVerified: false, // Bought ticket but did not pass gate GPS scanner
-    iconBadge: '🦊',
-  },
-];
-
 export const HistoryVault: React.FC = () => {
   const router = useRouter();
-  const [attendedHistory] = useState<AttendedEventNode[]>(MOCK_HISTORY_DATA);
+  const { user } = useUser();
+  // The C3 console has to be reachable from inside the app, or the whole admin
+  // API stays operator-and-curl only (which is the same as not shipping it).
+  const showAdminLink = isAdminRole(user?.role);
+  const [attendedHistory, setAttendedHistory] = useState<HistoryMemory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const renderHistoryItem = ({ item, index }: { item: AttendedEventNode; index: number }) => {
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await historyApi.getMyHistory();
+      if (res.success && res.data?.history) {
+        setAttendedHistory(res.data.history);
+      } else {
+        setError(res.message || 'Failed to load history');
+      }
+    } catch (e: any) {
+      setError(e.message || 'Network error');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  const formatDate = (iso: string) =>
+    new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+
+  const renderHistoryItem = ({ item, index }: { item: HistoryMemory; index: number }) => {
     return (
       <View style={styles.timelineRow}>
         {/* Left Side: Dynamic Timeline Pillar Line and Dot nodes */}
@@ -68,7 +57,7 @@ export const HistoryVault: React.FC = () => {
             <View style={styles.categoryBadge}>
               <Text style={styles.categoryBadgeText}>{item.category}</Text>
             </View>
-            <Text style={styles.nodeDateText}>{item.dateAttended}</Text>
+            <Text style={styles.nodeDateText}>{formatDate(item.dateAttended)}</Text>
           </View>
 
           <Text style={styles.eventTitleText} numberOfLines={1}>{item.title}</Text>
@@ -95,6 +84,17 @@ export const HistoryVault: React.FC = () => {
     );
   };
 
+  if (loading) {
+    return (
+      <View style={styles.masterVaultContainer}>
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color="#7B2CBF" />
+          <Text style={styles.centerText}>Loading your memories…</Text>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.masterVaultContainer}>
       {/* Vault Summary Banner layout block */}
@@ -104,12 +104,39 @@ export const HistoryVault: React.FC = () => {
             <Text style={styles.bannerCounterTitle}>{attendedHistory.length}</Text>
             <Text style={styles.bannerCounterLabel}>Memories Captured</Text>
           </View>
-          <TouchableOpacity style={styles.searchButton} onPress={() => router.push('/UserSearch')}>
-            <Text style={styles.searchButtonText}>🔍 Find People</Text>
-          </TouchableOpacity>
+          <View style={styles.bannerActions}>
+            {showAdminLink ? (
+              <TouchableOpacity
+                testID="vault-admin-button"
+                style={[styles.searchButton, styles.bannerActionSpacing]}
+                onPress={() => router.push('/admin')}
+              >
+                <Text style={styles.searchButtonText}>🛡️ Admin</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              testID="vault-legal-button"
+              style={[styles.searchButton, styles.bannerActionSpacing]}
+              onPress={() => router.push('/legal')}
+            >
+              <Text style={styles.searchButtonText}>⚖️ Legal</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.searchButton} onPress={() => router.push('/UserSearch')}>
+              <Text style={styles.searchButtonText}>🔍 Find People</Text>
+            </TouchableOpacity>
+          </View>
         </View>
         <Text style={styles.bannerSubtitle}>Your secure historical timeline of bonding experiences and summits.</Text>
       </View>
+
+      {error ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>{error}</Text>
+          <TouchableOpacity onPress={loadHistory} style={styles.retryButton}>
+            <Text style={styles.retryButtonText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* Vertical Timeline scrolling engine list node */}
       <FlatList
@@ -118,6 +145,11 @@ export const HistoryVault: React.FC = () => {
         renderItem={renderHistoryItem}
         contentContainerStyle={styles.listContainerPadding}
         showsVerticalScrollIndicator={false}
+        ListEmptyComponent={
+          <Text style={styles.emptyHistoryText}>
+            {error ? null : 'No memories yet. Buy a ticket to an event and it will appear here once it happens.'}
+          </Text>
+        }
       />
     </View>
   );
@@ -127,6 +159,55 @@ const styles = StyleSheet.create({
   masterVaultContainer: {
     flex: 1,
     backgroundColor: '#FAFAFE',
+  },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+  },
+  centerText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: '#6C757D',
+    fontWeight: '600',
+  },
+  errorBox: {
+    backgroundColor: '#FDECEA',
+    borderWidth: 1,
+    borderColor: '#F5B7B1',
+    borderRadius: 12,
+    padding: 14,
+    marginHorizontal: 16,
+    marginTop: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  errorText: {
+    flex: 1,
+    color: '#B71C1C',
+    fontSize: 13,
+    marginRight: 12,
+  },
+  retryButton: {
+    backgroundColor: '#7B2CBF',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  retryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  emptyHistoryText: {
+    textAlign: 'center',
+    color: '#ADB5BD',
+    fontSize: 13,
+    paddingVertical: 32,
+    paddingHorizontal: 24,
+    lineHeight: 20,
   },
   summaryBanner: {
     backgroundColor: '#7B2CBF', // Drexdel Signature Purple
@@ -152,6 +233,13 @@ const styles = StyleSheet.create({
     color: '#7B2CBF',
     fontWeight: '700',
     fontSize: 13,
+  },
+  bannerActions: {
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+  },
+  bannerActionSpacing: {
+    marginBottom: 8,
   },
   bannerCounterTitle: {
     fontSize: 36,

@@ -8,12 +8,11 @@ import {
   Dimensions, 
   ActivityIndicator, 
   KeyboardAvoidingView, 
-  Platform, 
   ScrollView,
   Alert
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
+import * as SecureStore from '../../services/storage/safeStorage';
 import { drexdelApiClient } from '../../services/api/client';
 
 const { height } = Dimensions.get('window');
@@ -80,7 +79,7 @@ export const SignupScreen: React.FC = () => {
   return (
     <KeyboardAvoidingView 
       style={styles.masterContainer} 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={undefined}
     >
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         

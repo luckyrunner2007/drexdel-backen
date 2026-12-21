@@ -15,12 +15,14 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { conversationApi, ConversationSummary, ConversationMember } from '../../services/api/conversationApi';
 import { useUser } from '../../state/UserContext';
+import { useLiveChat } from '../../state/LiveChatContext';
 
 export const GroupInfoScreen: React.FC = () => {
   const params = useLocalSearchParams() as unknown as { id: string; title?: string };
   const router = useRouter();
   const conversationId = params.id;
   const { user } = useUser();
+  const { groupEvent } = useLiveChat();
   const myId = user?.id || 'me';
   const [thread, setThread] = useState<ConversationSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,6 +49,18 @@ export const GroupInfoScreen: React.FC = () => {
   }, [conversationId]);
 
   useEffect(() => { loadThread(); }, [loadThread]);
+
+  // React to realtime group lifecycle events for THIS conversation: leave
+  // the screen when the group is gone or we were removed, otherwise reload
+  // the roster/title so other members' changes appear without a refocus.
+  useEffect(() => {
+    if (!groupEvent || groupEvent.conversationId !== conversationId) return;
+    if (groupEvent.type === 'group_dissolved' || (groupEvent.type === 'member_removed' && groupEvent.userId === myId)) {
+      router.back();
+      return;
+    }
+    void loadThread();
+  }, [groupEvent, conversationId, myId, router, loadThread]);
 
   const isAdmin = (thread?.members || []).some((m) => m.role === 'ADMIN' && m.userId === myId);
   const isGroup = thread?.type === 'GROUP';

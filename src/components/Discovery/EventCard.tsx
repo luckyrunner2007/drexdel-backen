@@ -6,13 +6,20 @@
 import React from 'react';
 import { View, Text, Image, StyleSheet, TouchableOpacity } from 'react-native';
 
+import { cheapestPaidTier, formatPrice } from '../../utils/currency';
+
 // Defining exactly what data the Event Card contract needs to receive
 interface EventCardProps {
   title: string;
   category: string;
   imageUri: string;
-  distanceKm: number; // Dynamic calculation derived via locationService.ts
-  priceTiers: { name: string; price: number | string }[];
+  /**
+   * Straight-line distance to the event. When it is unknown the row is hidden
+   * rather than showing a fabricated number (same convention as MapRadarScreen's
+   * "GPS pending").
+   */
+  distanceKm?: number | null;
+  priceTiers: { name: string; price: number | string; currency?: string }[];
   isOrganizerVerified: boolean;
   onPress: () => void;
 }
@@ -26,15 +33,12 @@ export const EventCard: React.FC<EventCardProps> = ({
   isOrganizerVerified,
   onPress,
 }) => {
-  
-  // Logic to parse pricing arrays and find the lowest price to display as "Starting From"
-  const numericPrices = priceTiers
-    .map(tier => typeof tier.price === 'number' ? tier.price : parseFloat(tier.price as string))
-    .filter(price => !isNaN(price) && price > 0);
-  
-  // Automatically detects free passes (like Charity Banquets or Open House Parties)
-  const startingPrice = numericPrices.length > 0 
-    ? `From $${Math.min(...numericPrices)}` 
+
+  // Cheapest PAID tier, formatted with its own currency code - a hardcoded '$'
+  // made a 5,000 RWF tier read as "$5000". Free events show "Free Entry".
+  const cheapest = cheapestPaidTier(priceTiers);
+  const startingPrice = cheapest
+    ? 'From ' + formatPrice(cheapest.price, cheapest.currency)
     : 'Free Entry';
 
   return (
@@ -50,8 +54,11 @@ export const EventCard: React.FC<EventCardProps> = ({
       {/* Primary Context Container */}
       <View style={styles.infoContainer}>
         <View style={styles.metaRow}>
-          {/* Real-time GPS Geolocation distance display readout */}
-          <Text style={styles.distanceText}>📍 {distanceKm.toFixed(1)} km away</Text>
+          {/* GPS distance readout - omitted entirely when no real distance is
+              known, rather than inventing one. */}
+          {distanceKm != null && (
+            <Text style={styles.distanceText}>📍 {distanceKm.toFixed(1)} km away</Text>
+          )}
           {isOrganizerVerified && <Text style={styles.verifiedBadge}>✓ Verified Host</Text>}
         </View>
 

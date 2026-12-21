@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   View, 
   Text, 
@@ -6,58 +6,132 @@ import {
   ScrollView, 
   TouchableOpacity, 
   Alert,
-  Platform
+  Platform,
+  ActivityIndicator,
+  RefreshControl
 } from 'react-native';
 import { OrganizerAnalytics } from '../../@types/events';
-
-// Mock data representing a verified promoter account's live analytics matrix
-const MOCK_ANALYTICS: OrganizerAnalytics = {
-  organizerId: 'org_kcc_55',
-  totalRevenueAllTime: 42750,
-  currency: 'USD',
-  totalTicketsSoldAllTime: 1240,
-  profileViews: 18450,
-  activeStaffAccessCodes: [
-    { code: 'GATE_6521', staffName: 'John (Main Gate)', expiryDate: '2026-06-15T02:00:00Z' },
-    { code: 'VIP_9812', staffName: 'Sarah (Backstage)', expiryDate: '2026-06-15T04:00:00Z' }
-  ]
-};
-
-// Mock data tracking social and analytical metrics across their events
-const MOCK_EVENT_POSTS = [
-  { id: 'p_1', title: 'Global AI Summit 2026', status: 'Future', views: 8900, likes: 1200, comments: 340 },
-  { id: 'p_2', title: 'VVIP Backyard Karaoke', status: 'Future', views: 4200, likes: 620, comments: 195 },
-  { id: 'p_3', title: 'Charity Gala Banquet 2025', status: 'Past', views: 12400, likes: 3100, comments: 512 }
-];
+import { organizerApi } from '../../services/api/organizerApi';
+import { useRouter } from 'expo-router';
 
 export const OrganiserHub: React.FC = () => {
-  const [analytics, setAnalytics] = useState<OrganizerAnalytics>(MOCK_ANALYTICS);
-  const [eventPosts] = useState(MOCK_EVENT_POSTS);
+  const router = useRouter();
+  const [analytics, setAnalytics] = useState<OrganizerAnalytics | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Generates a random 4-digit temporary "Gate Keeper Code" for a new bouncer
-  const handleGenerateStaffCode = () => {
-    const randomCode = `GATE_${Math.floor(1000 + Math.random() * 9000)}`;
-    const newStaffMember = {
-      code: randomCode,
-      staffName: `Staff Node (${analytics.activeStaffAccessCodes.length + 1})`,
-      expiryDate: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString() // Valid for exactly 8 hours
-    };
+  const loadAnalytics = useCallback(async (asRefresh = false) => {
+    if (asRefresh) setRefreshing(true); else setLoading(true);
+    setError(null);
+    try {
+      const res = await organizerApi.getAnalytics();
+      if (res.success && res.data) {
+        setAnalytics(res.data);
+      } else {
+        setError(res.message || 'Failed to load analytics');
+      }
+    } catch (e: any) {
+      setError(e.message || 'Network error');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-    setAnalytics(prev => ({
-      ...prev,
-      activeStaffAccessCodes: [newStaffMember, ...prev.activeStaffAccessCodes]
-    }));
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
 
-    Alert.alert(
-      'Gate Keeper Code Created',
-      `Give code [ ${randomCode} ] to your gate staff worker. This allows them to securely scan entries while keeping your revenue figures hidden.`,
-      [{ text: 'OK' }]
-    );
+  // Issues a REAL short-lived gate code (generated server-side, stored in the
+  // StaffCode table) for the organizer's most recent event.
+  const handleGenerateStaffCode = async () => {
+    if (creating) return;
+    if (!analytics || analytics.events.length === 0) {
+      Alert.alert('No Events', 'Create an event first before issuing gate staff codes.');
+      return;
+    }
+    setCreating(true);
+    try {
+      const event = analytics.events[0];
+      const res = await organizerApi.createStaffCode(event.id, 'Gate Staff', 8);
+      if (res.success && res.data?.staffCode) {
+        Alert.alert(
+          'Gate Keeper Code Created',
+          `Give code [ ${res.data.staffCode.code} ] to your gate staff worker. This allows them to securely scan entries while keeping your revenue figures hidden.`,
+          [{ text: 'OK' }]
+        );
+        await loadAnalytics();
+      } else {
+        Alert.alert('Failed', res.message || 'Could not create staff code.');
+      }
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Could not create staff code.');
+    } finally {
+      setCreating(false);
+    }
   };
 
+  // Revokes a previously issued gate staff code, invalidating it immediately.
+  const handleRevokeStaffCode = async (id: string) => {
+    setCreating(true);
+    try {
+      const res = await organizerApi.revokeStaffCode(id);
+      if (res.success) {
+        await loadAnalytics();
+      } else {
+        Alert.alert('Failed', res.message || 'Could not revoke staff code.');
+      }
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Could not revoke staff code.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#7B2CBF" />
+        <Text style={styles.centerText}>Loading live analytics…</Text>
+      </View>
+    );
+  }
+
+  const staffCodes = analytics?.activeStaffAccessCodes || [];
+  const events = analytics?.events || [];
+  const currency = analytics?.currency || 'RWF';
+  // Revenue buckets: when the catalog trades in more than one currency the
+  // backend sends 'MIXED' and per-currency nets — never sum across currencies.
+  const revenueBuckets = Object.entries(analytics?.revenueByCurrency || {}).filter(([, v]) => v > 0);
+  const fmtMoney = (n: number, cur?: string | null) => {
+    const c = (cur || currency).toUpperCase();
+    if (c === 'MIXED') return n.toLocaleString();
+    if (c === 'RWF') return `${n.toLocaleString()} RWF`;
+    if (c === 'USD') return `$${n.toLocaleString()}`;
+    return `${n.toLocaleString()} ${c}`;
+  };
+  const fmtTime = (iso: string) =>
+    new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
   return (
-    <ScrollView style={styles.dashboardContainer} showsVerticalScrollIndicator={false}>
-      
+    <ScrollView
+      style={styles.dashboardContainer}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={() => loadAnalytics(true)} tintColor="#7B2CBF" />
+      }
+    >
+      {error ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>{error}</Text>
+          <TouchableOpacity onPress={() => loadAnalytics()} style={styles.retryButton}>
+            <Text style={styles.retryButtonText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
       {/* 1. FINANCIAL & HIGH-LEVEL STATS ROW */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Financial Command Center</Text>
@@ -66,20 +140,24 @@ export const OrganiserHub: React.FC = () => {
       <View style={styles.statsGrid}>
         <View style={styles.statCardFull}>
           <Text style={styles.statLabel}>Total Gross Revenue</Text>
-          <Text style={styles.revenueValue}>${analytics.totalRevenueAllTime.toLocaleString()}</Text>
-          <Text style={styles.statSubText}>Payouts processed via secure escrow rails</Text>
+          <Text style={styles.revenueValue}>
+            {revenueBuckets.length > 1
+              ? revenueBuckets.map(([cur, v]) => fmtMoney(v, cur)).join('  ·  ')
+              : fmtMoney(analytics?.totalRevenueAllTime || 0)}
+          </Text>
+          <Text style={styles.statSubText}>Real sales across {analytics?.eventCount || 0} event(s) — escrow-protected</Text>
         </View>
 
         <View style={styles.statCardHalf}>
           <Text style={styles.statLabel}>Tickets Sold</Text>
-          <Text style={styles.statValue}>{analytics.totalTicketsSoldAllTime}</Text>
+          <Text style={styles.statValue}>{analytics?.totalTicketsSoldAllTime?.toLocaleString() || 0}</Text>
           <Text style={styles.statSubText}>Units across all tiers</Text>
         </View>
 
         <View style={styles.statCardHalf}>
-          <Text style={styles.statLabel}>Profile Impressions</Text>
-          <Text style={styles.statValue}>{(analytics.profileViews / 1000).toFixed(1)}k</Text>
-          <Text style={styles.statSubText}>Organic traffic views</Text>
+          <Text style={styles.statLabel}>Followers</Text>
+          <Text style={styles.statValue}>{(analytics?.followersCount || 0).toLocaleString()}</Text>
+          <Text style={styles.statSubText}>Audience on Drexdel</Text>
         </View>
       </View>
 
@@ -96,56 +174,85 @@ export const OrganiserHub: React.FC = () => {
           Generate short-lived cryptographic tokens below. Workers logging in with these codes can only access the high-frequency QR scanning layout.
         </Text>
 
-        {analytics.activeStaffAccessCodes.length === 0 ? (
+        {staffCodes.length === 0 ? (
           <Text style={styles.emptyStaffText}>No active gate staff codes issued.</Text>
         ) : (
-          analytics.activeStaffAccessCodes.map((staff) => (
-            <View key={staff.code} style={styles.staffRow}>
+          staffCodes.map((staff) => (
+            <View key={staff.id} style={styles.staffRow}>
               <View>
-                <Text style={styles.staffName}>{staff.staffName}</Text>
-                <Text style={styles.staffExpiry}>Expires: {new Date(staff.expiryDate).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</Text>
+                <Text style={styles.staffName}>{staff.title}</Text>
+                {staff.eventTitle ? <Text style={styles.staffEvent} numberOfLines={1}>{staff.eventTitle}</Text> : null}
+                <Text style={styles.staffExpiry}>Expires: {fmtTime(staff.expiresAt)}</Text>
               </View>
               <View style={styles.tokenBadge}>
                 <Text style={styles.tokenText}>{staff.code}</Text>
               </View>
+              <TouchableOpacity
+                style={styles.revokeButton}
+                onPress={() => handleRevokeStaffCode(staff.id)}
+              >
+                <Text style={styles.revokeButtonText}>Revoke</Text>
+              </TouchableOpacity>
             </View>
           ))
         )}
+
+        <TouchableOpacity style={styles.gateCheckButton} onPress={() => router.push('/gate-check')}>
+          <Text style={styles.gateCheckButtonText}>🛂 Open Gate Check (staff scan mode)</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          testID="organiser-legal-button"
+          style={styles.legalLinkButton}
+          onPress={() => router.push('/legal')}
+        >
+          <Text style={styles.legalLinkText}>⚖️ Legal &amp; Policies</Text>
+        </TouchableOpacity>
       </View>
 
-      {/* 3. PAST & FUTURE EVENT MEDIA ANALYTICS LIST */}
+      {/* 3. REAL PER-EVENT INSIGHTS (revenue / tickets / engagement) */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Event Post Insights</Text>
+        <Text style={styles.sectionTitle}>Event Insights</Text>
       </View>
 
+      {events.length === 0 ? (
+        <Text style={styles.emptyStaffText}>You have no events published yet.</Text>
+      ) : (
       <View style={styles.insightsWrapper}>
-        {eventPosts.map((post) => (
-          <View key={post.id} style={styles.insightListItem}>
-            <View style={styles.insightListHeader}>
-              <Text style={styles.eventPostTitle} numberOfLines={1}>{post.title}</Text>
-              <View style={[styles.statusTag, post.status === 'Future' ? styles.tagFuture : styles.tagPast]}>
-                <Text style={styles.statusTagText}>{post.status.toUpperCase()}</Text>
+        {events.map((ev) => {
+          const isUpcoming = new Date(ev.date).getTime() > Date.now();
+          const soldPct = ev.capacity > 0 ? Math.round((ev.ticketsSold / ev.capacity) * 100) : 0;
+          return (
+            <View key={ev.id} style={styles.insightListItem}>
+              <View style={styles.insightListHeader}>
+                <Text style={styles.eventPostTitle} numberOfLines={1}>{ev.title}</Text>
+                <View style={[styles.statusTag, isUpcoming ? styles.tagFuture : styles.tagPast]}>
+                  <Text style={styles.statusTagText}>{isUpcoming ? 'UPCOMING' : 'PAST'}</Text>
+                </View>
+              </View>
+
+              <Text style={styles.metricItemVal}>🗳 {ev.ticketsSold}/{ev.capacity} tickets ({soldPct}%) · {fmtMoney(ev.revenue, ev.revenueCurrency)}</Text>
+
+              {/* Real engagement row (likes + comments on the event's posts) */}
+              <View style={styles.metricsRowGrid}>
+                <View style={styles.metricBlock}>
+                  <Text style={styles.metricItemVal}>🛒 {ev.ticketsSold.toLocaleString()}</Text>
+                  <Text style={styles.metricItemLbl}>Tickets</Text>
+                </View>
+                <View style={styles.metricBlock}>
+                  <Text style={styles.metricItemVal}>❤️ {ev.likes.toLocaleString()}</Text>
+                  <Text style={styles.metricItemLbl}>Likes</Text>
+                </View>
+                <View style={styles.metricBlock}>
+                  <Text style={styles.metricItemVal}>💬 {ev.comments.toLocaleString()}</Text>
+                  <Text style={styles.metricItemLbl}>Comments</Text>
+                </View>
               </View>
             </View>
-            
-            {/* Split row matching Views, Likes, and Comments */}
-            <View style={styles.metricsRowGrid}>
-              <View style={styles.metricBlock}>
-                <Text style={styles.metricItemVal}>👁️ {post.views.toLocaleString()}</Text>
-                <Text style={styles.metricItemLbl}>Views</Text>
-              </View>
-              <View style={styles.metricBlock}>
-                <Text style={styles.metricItemVal}>❤️ {post.likes.toLocaleString()}</Text>
-                <Text style={styles.metricItemLbl}>Likes</Text>
-              </View>
-              <View style={styles.metricBlock}>
-                <Text style={styles.metricItemVal}>💬 {post.comments}</Text>
-                <Text style={styles.metricItemLbl}>Comments</Text>
-              </View>
-            </View>
-          </View>
-        ))}
+          );
+        })}
       </View>
+      )}
 
     </ScrollView>
   );
@@ -156,6 +263,90 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FAFAFE',
     paddingHorizontal: 16,
+  },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FAFAFE',
+    padding: 32,
+  },
+  centerText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: '#6C757D',
+    fontWeight: '600',
+  },
+  errorBox: {
+    backgroundColor: '#FDECEA',
+    borderWidth: 1,
+    borderColor: '#F5B7B1',
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  errorText: {
+    flex: 1,
+    color: '#B71C1C',
+    fontSize: 13,
+    marginRight: 12,
+  },
+  retryButton: {
+    backgroundColor: '#7B2CBF',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  retryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  staffEvent: {
+    fontSize: 11,
+    color: '#7B2CBF',
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  gateCheckButton: {
+    marginTop: 12,
+    backgroundColor: '#212529',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  gateCheckButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  revokeButton: {
+    backgroundColor: '#C62828',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginLeft: 8,
+  },
+  revokeButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 11,
+  },
+  legalLinkButton: {
+    marginTop: 12,
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#7B2CBF',
+  },
+  legalLinkText: {
+    color: '#7B2CBF',
+    fontWeight: '700',
+    fontSize: 14,
   },
   sectionHeader: {
     flexDirection: 'row',

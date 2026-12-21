@@ -1,0 +1,24 @@
+# Drexdel TURN relay (coturn).
+#
+# A TURN relay only helps peers if it is reachable on a PUBLIC udp address. Run
+# this on a VPS with a public IP, or on a host whose router forwards 3478/udp
+# (plus 5349 for TLS). A relay that is only reachable on your LAN cannot help
+# anyone outside that network, which is exactly the population that needs it.
+services:
+  coturn:
+    image: coturn/coturn:latest
+    container_name: drexdel-turn
+    restart: unless-stopped
+    # Host networking: TURN hands its own address to peers in the relayed
+    # candidate, so port mapping is not merely unnecessary but misleading.
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    # Keep logs bounded but present: a relay failing silently is worse than no
+    # relay, because callers keep retrying it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -12,66 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { DrexdelEvent, EventCategory } from '../../@types/events';
 import { EventCard } from '../../components/Discovery/EventCard';
-
-const { } = Dimensions.get('window');
-
-// 1. RAW EVENT DATA REPOSITORY (Mock database state reflecting various categories)
-const COMPREHENSIVE_EVENTS_MOCK: DrexdelEvent[] = [
-  {
-    id: 'event_ai_01',
-    organizerId: 'org_kcc_55',
-    title: 'Global AI Summit & Neural Networks Panel 2026',
-    description: 'The premier gathering of deep learning researchers and founders in East Africa.',
-    category: 'ai_conference',
-    location: { venueName: 'Kigali Convention Centre', address: 'KG 2 Roundabout', latitude: -1.9546, longitude: 30.0935 },
-    isPrivate: false,
-    imageUrl: 'https://unsplash.com',
-    startTime: '2026-06-25T09:00:00Z',
-    endTime: '2026-06-27T17:00:00Z',
-    ticketTiers: [
-      { id: 't1', name: 'Student Pass', price: 10, currency: 'USD', totalAllocation: 200, ticketsSold: 145, description: 'Valid ID required', isActive: true },
-      { id: 't2', name: 'Corporate Delegate', price: 150, currency: 'USD', totalAllocation: 500, ticketsSold: 310, description: 'Full access + gala dinner', isActive: true }
-    ],
-    isOrganizerVerified: true,
-    tags: ['ai', 'tech', 'networking', 'business']
-  },
-  {
-    id: 'event_cos_02',
-    organizerId: 'org_bka_12',
-    title: 'Chibi Cosplay Masters & Pop Culture Convention',
-    description: 'Anime showcases, gaming zones, and the ultimate local cosplay prize pool arena.',
-    category: 'cosplay',
-    location: { venueName: 'BK Arena', address: 'KG 17 Ave', latitude: -1.9515, longitude: 30.1132 },
-    isPrivate: false,
-    imageUrl: 'https://unsplash.com',
-    startTime: '2026-07-04T12:00:00Z',
-    endTime: '2026-07-04T22:00:00Z',
-    ticketTiers: [
-      { id: 't3', name: 'General Admission', price: 5000, currency: 'RWF', totalAllocation: 2000, ticketsSold: 890, description: 'Entry to all halls', isActive: true },
-      { id: 't4', name: 'VIP Cosplayer Seat', price: 25000, currency: 'RWF', totalAllocation: 100, ticketsSold: 95, description: 'Front row + photo package', isActive: true }
-    ],
-    isOrganizerVerified: true,
-    tags: ['anime', 'gaming', 'cosplay', 'fun']
-  },
-  {
-    id: 'event_pty_03',
-    organizerId: 'user_david_99',
-    title: 'VVIP Backyard Karaoke & Grill Night',
-    description: 'An intimate neighborhood social gathering with acoustic sessions and open mic layouts.',
-    category: 'party',
-    location: { venueName: 'David\'s Estate Garden', address: 'Nyarutarama Close 4', latitude: -1.9392, longitude: 30.0981 },
-    isPrivate: true,
-    imageUrl: 'https://unsplash.com',
-    startTime: '2026-06-20T19:00:00Z',
-    endTime: '2026-06-21T02:00:00Z',
-    ticketTiers: [
-      { id: 't5', name: 'Host Support Pass', price: 5, currency: 'USD', totalAllocation: 40, ticketsSold: 22, description: 'Covers drinks and barbecue wings', isActive: true }
-    ],
-    isOrganizerVerified: false,
-    tags: ['party', 'music', 'karaoke', 'social']
-  },
-  { id: 'event_ch_04', organizerId: 'org_red_cross', title: 'Annual Charity Banquet Gala', description: 'Fundraising dinner.', category: 'charity', location: { venueName: 'Marriott Ballroom', address: 'KN 3 Rd', latitude: -1.9467, longitude: 30.0594 }, isPrivate: false, imageUrl: 'https://unsplash.com', startTime: '2026-06-30T18:00:00Z', endTime: '2026-06-30T23:00:00Z', ticketTiers: [{ id: 't6', name: 'Open Guest Pass', price: 0, currency: 'USD', totalAllocation: 300, ticketsSold: 120, description: 'Free entry', isActive: true }], isOrganizerVerified: true, tags: ['charity', 'gala', 'community'] }
-];
+import { useEvents } from '../../state/EventContext';
 
 // Defining structures for category buttons
 interface QuickFilterTab {
@@ -90,13 +31,11 @@ const FILTER_TABS: QuickFilterTab[] = [
 
 export const HomeScreen: React.FC = () => {
   const router = useRouter(); // ✅ INSIDE the component
+  const { events, isFetchingEvents, refreshGlobalFeed } = useEvents();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<EventCategory | 'all'>('all');
   const [orderedEvents, setOrderedEvents] = useState<DrexdelEvent[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
-
-  // MOCK USER ONBOARDING PREFERENCES
-  const USER_INTEREST_PREFERENCES: EventCategory[] = ['ai_conference', 'party'];
 
   useEffect(() => {
     runRecommendationSortingEngine();
@@ -105,30 +44,25 @@ export const HomeScreen: React.FC = () => {
 
   // --- THE DREXDEL RECOMMENDATION ALGORITHM ---
   const runRecommendationSortingEngine = () => {
-    let result = COMPREHENSIVE_EVENTS_MOCK.filter(event => {
+    let result = events.filter(event => {
       const matchesTab = activeTab === 'all' || event.category === activeTab;
-      const matchesSearch = event.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                            event.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesSearch = event.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (event.tags || []).some(t => t.toLowerCase().includes(searchQuery.toLowerCase()));
       return matchesTab && matchesSearch;
     });
 
-    result.sort((a, b) => {
-      const aIsPreferred = USER_INTEREST_PREFERENCES.includes(a.category);
-      const bIsPreferred = USER_INTEREST_PREFERENCES.includes(b.category);
-
-      if (aIsPreferred && !bIsPreferred) return -1;
-      if (!aIsPreferred && bIsPreferred) return 1;
-      return 0;
-    });
+    result.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
 
     setOrderedEvents(result);
   };
 
-  const handleRefreshFeed = () => {
+  const handleRefreshFeed = async () => {
     setIsRefreshing(true);
-    setTimeout(() => {
+    try {
+      await refreshGlobalFeed(true);
+    } finally {
       setIsRefreshing(false);
-    }, 1000);
+    }
   };
 
   const handleEventPress = (item: DrexdelEvent) => {
@@ -166,13 +100,12 @@ export const HomeScreen: React.FC = () => {
             title={item.title}
             category={item.category.replace('_', ' ')}
             imageUri={item.imageUrl}
-            distanceKm={2.3}
             priceTiers={item.ticketTiers}
             isOrganizerVerified={item.isOrganizerVerified}
             onPress={() => handleEventPress(item)}
           />
         )}
-        refreshing={isRefreshing}
+        refreshing={isRefreshing || isFetchingEvents}
         onRefresh={handleRefreshFeed}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContainerContent}

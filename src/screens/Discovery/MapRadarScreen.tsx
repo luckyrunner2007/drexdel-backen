@@ -1,8 +1,18 @@
 ﻿import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Dimensions, FlatList, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Dimensions, FlatList, ActivityIndicator, Platform } from 'react-native';
+import MapView, { Marker } from 'react-native-maps';
 import { locationService, GpsCoordinates } from '../../services/native/locationService';
 import { calculateDistanceKm } from '../../utils/locationMath';
 import { presenceApi, LiveEvent, PresenceVisibility } from '../../services/api/presenceApi';
+import * as SecureStore from '../../services/storage/safeStorage';
+
+/**
+ * SecureStore key holding the EXPLICIT location-sharing consent decision
+ * ('granted' | 'denied'). No GPS read, radar fetch, or heartbeat happens
+ * until the user has made this choice — app-store location-consent
+ * requirement + privacy by default.
+ */
+const PRESENCE_CONSENT_KEY = 'drexdel_presence_consent';
 
 const { width } = Dimensions.get('window');
 
@@ -38,11 +48,25 @@ export const MapRadarScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [visibility, setVisibility] = useState<PresenceVisibility>('FRIENDS_ONLY');
   const [checkInStates, setCheckInStates] = useState<Record<string, boolean>>({});
+  // null = still reading the stored decision; true = consented; false = declined/stopped.
+  const [consent, setConsent] = useState<boolean | null>(null);
+
+  // Read the stored consent decision FIRST — nothing location-related runs
+  // until an explicit choice exists.
+  useEffect(() => {
+    SecureStore.getItemAsync(PRESENCE_CONSENT_KEY)
+      .then((stored) => setConsent(stored === 'granted'))
+      .catch(() => setConsent(false));
+  }, []);
 
   // Load the real GPS anchor + live events where friends are present.
+  // Load the real GPS anchor + live events where friends are present.
+  // The radar re-reads GPS and refreshes every 30 s while open — server
+  // presence entries expire after 120 s, so a one-shot fetch goes stale.
   useEffect(() => {
+    if (consent !== true) return undefined; // privacy gate: no GPS read / fetch / heartbeat before consent
     let cancelled = false;
-    (async () => {
+    const loadRadar = async () => {
       let coords: GpsCoordinates | null = null;
       try {
         coords = await locationService.getCurrentLocation();
@@ -56,20 +80,26 @@ export const MapRadarScreen: React.FC = () => {
           setLiveEvents(res.data.events.map((ev) => ({ ...ev, distanceKm: computeEventDistance(ev, coords) })));
         }
       } catch {
-        // network failure -> keep empty radar
+        // network failure -> keep the previous radar contents
       }
       if (!cancelled) setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, []);
+    };
+    loadRadar();
+    const refreshTimer = setInterval(loadRadar, 30_000);
+    return () => {
+      cancelled = true;
+      clearInterval(refreshTimer);
+    };
+  }, [consent]);
 
-  // Load the caller's presence privacy setting.
+  // Load the caller's presence privacy setting (only once consented).
   useEffect(() => {
+    if (consent !== true) return;
     presenceApi
       .getVisibility()
       .then((res) => { if (res.success && res.data) setVisibility(res.data.visibility); })
       .catch(() => {});
-  }, []);
+  }, [consent]);
 
   const filteredEvents = liveEvents.filter((ev) => ev.distanceKm != null && ev.distanceKm <= radialRadius);
 
@@ -83,10 +113,33 @@ export const MapRadarScreen: React.FC = () => {
     async (eventId: string) => {
       if (!anchor) return;
       const res = await presenceApi.heartbeat(eventId, anchor.latitude, anchor.longitude);
-      setCheckInStates((prev) => ({ ...prev, [eventId]: !!res.success }));
+      // Only a confirmed in-geofence heartbeat counts as checked in — the
+      // server answers 200 with inside:false when the user is too far away.
+      setCheckInStates((prev) => ({ ...prev, [eventId]: !!res.success && !!res.data?.inside }));
     },
     [anchor],
   );
+
+  // Consent handlers: explicit, persisted, revocable at any time.
+  const grantConsent = useCallback(async () => {
+    try { await SecureStore.setItemAsync(PRESENCE_CONSENT_KEY, 'granted'); } catch { /* non-fatal */ }
+    setConsent(true);
+  }, []);
+
+  const denyConsent = useCallback(async () => {
+    try { await SecureStore.setItemAsync(PRESENCE_CONSENT_KEY, 'denied'); } catch { /* non-fatal */ }
+    setConsent(false);
+  }, []);
+
+  // Privacy operation: purge server presence NOW (all events + arrival
+  // feed), clear local radar state, and return to the consent screen.
+  const stopSharing = useCallback(async () => {
+    await presenceApi.stopSharing().catch(() => {});
+    setCheckInStates({});
+    setLiveEvents([]);
+    try { await SecureStore.setItemAsync(PRESENCE_CONSENT_KEY, 'denied'); } catch { /* non-fatal */ }
+    setConsent(false);
+  }, []);
 const renderRadarListItem = ({ item }: { item: RadarEvent }) => {
     const friendNames = item.members.map((m) => m.name).join(', ');
     return (
@@ -123,6 +176,53 @@ const renderRadarListItem = ({ item }: { item: RadarEvent }) => {
     );
   };
 
+  // Consent UX: explicit opt-in BEFORE any location activity (app-store
+  // requirement). Null = still restoring the stored decision.
+  if (consent === null) {
+    return (
+      <View style={styles.masterRadarContainer}>
+        <View style={styles.emptyRadarCard}>
+          <ActivityIndicator size="large" color="#7B2CBF" />
+        </View>
+      </View>
+    );
+  }
+
+  if (consent === false) {
+    return (
+      <View style={styles.masterRadarContainer}>
+        <View style={styles.consentPanel} testID="consent-panel">
+          <Text style={styles.panelTitleText}>Share your location on the radar?</Text>
+          <Text style={styles.consentBodyText}>
+            When you check in at an event you hold a ticket for, Drexdel can show that you are
+            there — plus your live map position — to friends who follow you.
+          </Text>
+          <Text style={styles.consentBodyText}>
+            Presence disappears automatically 2 minutes after your last check-in, your coordinates
+            are never shared with anyone but your accepted friends, and you can stop sharing at any
+            time.
+          </Text>
+          <TouchableOpacity
+            style={styles.consentPrimaryButton}
+            onPress={grantConsent}
+            testID="consent-grant"
+            activeOpacity={0.8}
+          >
+            <Text style={styles.consentPrimaryText}>Enable location sharing</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.consentSecondaryButton}
+            onPress={denyConsent}
+            testID="consent-deny"
+            activeOpacity={0.8}
+          >
+            <Text style={styles.consentSecondaryText}>Not now</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.masterRadarContainer}>
       {/* GPS anchor status */}
@@ -157,6 +257,43 @@ const renderRadarListItem = ({ item }: { item: RadarEvent }) => {
           })}
         </View>
       </View>
+      {/* Live map tiles — react-native-maps is native-only; web keeps the card radar */}
+      {Platform.OS !== 'web' && anchor && (
+        <View style={styles.mapWrapper}>
+          <MapView
+            style={styles.mapCanvas}
+            region={{
+              latitude: anchor.latitude,
+              longitude: anchor.longitude,
+              latitudeDelta: Math.max(0.02, radialRadius / 45),
+              longitudeDelta: Math.max(0.02, radialRadius / 45),
+            }}
+            showsUserLocation
+            showsMyLocationButton={false}
+            toolbarEnabled={false}
+          >
+            {/* You are here */}
+            <Marker
+              coordinate={{ latitude: anchor.latitude, longitude: anchor.longitude }}
+              title="You"
+              pinColor="#7B2CBF"
+            />
+            {/* Live events inside the current radius */}
+            {filteredEvents.map((ev) =>
+              ev.latitude != null && ev.longitude != null ? (
+                <Marker
+                  key={ev.id}
+                  coordinate={{ latitude: ev.latitude, longitude: ev.longitude }}
+                  title={ev.title}
+                  description={ev.location}
+                  pinColor="#2A9D8F"
+                />
+              ) : null
+            )}
+          </MapView>
+        </View>
+      )}
+
       {/* Presence privacy control */}
       <View style={styles.privacyPanel}>
         <Text style={styles.panelTitleText}>Who can see where I am</Text>
@@ -178,6 +315,14 @@ const renderRadarListItem = ({ item }: { item: RadarEvent }) => {
             );
           })}
         </View>
+        <TouchableOpacity
+          style={styles.stopSharingButton}
+          onPress={stopSharing}
+          testID="stop-sharing"
+          activeOpacity={0.8}
+        >
+          <Text style={styles.stopSharingText}>Stop sharing my location now</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Live friend radar feed */}
@@ -303,6 +448,18 @@ const styles = StyleSheet.create({
   sliderStepNodeLabelActive: {
     color: '#FFFFFF',
   },
+  mapWrapper: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#E9ECEF',
+  },
+  mapCanvas: {
+    width: '100%',
+    height: 220,
+  },
   privacyPanel: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -337,6 +494,58 @@ const styles = StyleSheet.create({
   },
   privacyOptionTextActive: {
     color: '#FFFFFF',
+  },
+  stopSharingButton: {
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E03131',
+    alignItems: 'center',
+  },
+  stopSharingText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#E03131',
+  },
+  consentPanel: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 20,
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: '#E9ECEF',
+  },
+  consentBodyText: {
+    fontSize: 13,
+    color: '#495057',
+    lineHeight: 19,
+    marginTop: 10,
+  },
+  consentPrimaryButton: {
+    marginTop: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: '#7B2CBF',
+    alignItems: 'center',
+  },
+  consentPrimaryText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  consentSecondaryButton: {
+    marginTop: 8,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: '#F1F3F5',
+    alignItems: 'center',
+  },
+  consentSecondaryText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#495057',
   },
   resultsHeaderLabel: {
     fontSize: 12,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { 
   View, 
   Text, 
@@ -11,28 +11,83 @@ import {
   Platform
 } from 'react-native';
 import { DrexdelEvent, TicketTier } from '../../@types/events';
+import { eventsApi } from '../../services/api/eventsApi';
+import { formatPrice } from '../../utils/currency';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 const { width, height } = Dimensions.get('window');
 
-export const EventDetailsScreen: React.FC = () => {
+/** Route params arrive as strings and can be corrupted - never let JSON.parse throw. */
+function safeParseEvent(raw: unknown): DrexdelEvent | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  try {
+    return JSON.parse(raw) as DrexdelEvent;
+  } catch {
+    return null;
+  }
+}
+
+export const EventDetailsScreen: React.FC<{ eventId?: string }> = ({ eventId }) => {
   const params = useLocalSearchParams();
   const router = useRouter();
   
-  // Extracting parameters passed down from the HomeScreen item selection tap
-  const eventData: DrexdelEvent | null = params?.eventData ? JSON.parse(params.eventData as string) : null;
+  // Fast path: the discovery feed hands the whole event over as a route param,
+  // so tapping a card costs no extra network round-trip.
+  const fromParams = useMemo(
+    () => safeParseEvent(params?.eventData),
+    [params?.eventData],
+  );
+
+  // Deep links (drexdel://event/<id>, shared links, notifications) arrive with
+  // only an id, so the event is fetched from the backend in that case.
+  const routeId = typeof params?.id === 'string' ? params.id : eventId;
+
+  const [eventData, setEventData] = useState<DrexdelEvent | null>(fromParams);
+  const [isLoading, setIsLoading] = useState<boolean>(!fromParams);
 
   // Local state to track which ticket tier option the user has selected
   const [selectedTierId, setSelectedTierId] = useState<string | null>(null);
 
-  // Fallback protective validation layer in case route data is corrupted or dropped
+  useEffect(() => {
+    if (fromParams) return;
+    if (!routeId) {
+      setIsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoading(true);
+    (async () => {
+      try {
+        const response = await eventsApi.fetchEventById(routeId);
+        if (cancelled) return;
+        if (response.success && response.data) {
+          setEventData(response.data);
+        }
+      } catch (err) {
+        console.warn('[EventDetails] fetch failed', err);
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fromParams, routeId]);
+
+  // Guard for a corrupt/dropped param, a dead id, or a still-running fetch.
   if (!eventData) {
     return (
       <View style={styles.errorContainer}>
-        <Text style={styles.errorTextText}>⚠️ Event details failed to load.</Text>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
-          <Text style={styles.backButtonText}>Return to Feed</Text>
-        </TouchableOpacity>
+        <Text style={styles.errorTextText}>
+          {isLoading ? 'Loading event details…' : '⚠️ Event details failed to load.'}
+        </Text>
+        {!isLoading && (
+          <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+            <Text style={styles.backButtonText}>Return to Feed</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
@@ -125,7 +180,6 @@ export const EventDetailsScreen: React.FC = () => {
           
           {eventData.ticketTiers.map((tier: TicketTier) => {
             const isTierSelected = selectedTierId === tier.id;
-            const isFree = tier.price === 0;
 
             return (
               <TouchableOpacity
@@ -139,7 +193,7 @@ export const EventDetailsScreen: React.FC = () => {
                     {tier.name}
                   </Text>
                   <Text style={styles.tierPriceText}>
-                    {isFree ? 'FREE' : `$${tier.price}`}
+                    {formatPrice(tier.price, tier.currency)}
                   </Text>
                 </View>
                 

@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { presenceApi, LiveEvent, FriendArrival } from '../../services/api/presenceApi';
 import { conversationApi, ConversationSummary } from '../../services/api/conversationApi';
 import { chatApi, ChatRoom } from '../../services/api/chatApi';
+import { useLiveChat } from '../../state/LiveChatContext';
 
 const { width } = Dimensions.get('window');
 
@@ -74,6 +75,33 @@ export const ChatListScreen: React.FC = () => {
       .then((res) => { if (res.success && res.data) setDmThreads(res.data.conversations); })
       .catch(() => {});
   }, []);
+
+  // Group lifecycle events change the ROW SET (created/renamed/added/
+  // removed/dissolved), not just a preview: refetch the inbox so rows appear
+  // and disappear without a manual pull. REST stays the source of truth.
+  const { groupEvent, dmInboxUpdates } = useLiveChat();
+  useEffect(() => {
+    if (!groupEvent) return;
+    conversationApi
+      .listInbox()
+      .then((res) => { if (res.success && res.data) setDmThreads(res.data.conversations); })
+      .catch(() => {});
+  }, [groupEvent]);
+
+  // Every DM sent to us is fanned out on the socket as `dm_inbox_update`.
+  // Merging that map here keeps an OPEN list current — this screen otherwise
+  // only refetches on mount or on a group event, so a new message would sit
+  // invisible until the user pulled to refresh. Keyed by conversationId, and
+  // REST stays the source of truth for anything the socket did not touch.
+  const liveThreads = dmThreads.map((thread) => {
+    const live = dmInboxUpdates?.[thread.id];
+    if (!live) return thread;
+    return {
+      ...thread,
+      lastMessagePreview: live.lastMessagePreview ?? thread.lastMessagePreview,
+      lastMessageAt: live.lastMessageAt ?? thread.lastMessageAt,
+    };
+  });
 
     const openDm = (thread: ConversationSummary) => {
     const peer = (thread.peers?.[0] || { name: thread.title || 'Chat', avatarUrl: null });
@@ -196,9 +224,9 @@ export const ChatListScreen: React.FC = () => {
       )}
 
       {/* DMs (1:1 conversations) section */}
-      {dmThreads.length > 0 && (
+      {liveThreads.length > 0 && (
         <View style={styles.dmSection}>
-          {dmThreads.slice(0, 6).map((thread) => (
+          {liveThreads.slice(0, 6).map((thread) => (
             <TouchableOpacity key={thread.id} style={styles.dmRow} onPress={() => openDm(thread)}>
               <View style={styles.dmAvatar}>
                 <Text style={styles.dmAvatarText}>

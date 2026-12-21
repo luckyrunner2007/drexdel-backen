@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import Constants from 'expo-constants';
+import { STRIPE_PUBLISHABLE_KEY } from '../config/env';
 
 interface StripeContextType {
   publishableKey: string | null;
@@ -10,13 +10,8 @@ const StripeContext = createContext<StripeContextType>({ publishableKey: null })
 export const useStripeContext = () => useContext(StripeContext);
 
 export const StripeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // The publishable key comes from app.json "extra" config or EXPO_PUBLIC_ env vars.
-  // @stripe/stripe-react-native is configured in app.json plugins.
-  const publishableKey =
-    Constants.expoConfig?.extra?.stripePublishableKey || null;
-
   return (
-    <StripeContext.Provider value={{ publishableKey }}>
+    <StripeContext.Provider value={{ publishableKey: STRIPE_PUBLISHABLE_KEY }}>
       {children}
     </StripeContext.Provider>
   );

@@ -75,6 +75,13 @@ export interface Share {
 
 export interface UploadSession {
   uploadUrl: string;
+  /**
+   * Optional. The signed URL already embeds its own upload JWT
+   * (`?token=…`); Supabase also returns a separate `token` that enables the
+   * TUS/`x-signature` upload path. Forwarded as an Authorization bearer when
+   * present — not required for a plain PUT.
+   */
+  token?: string;
   fileKey: string;
   bucket: string;
 }

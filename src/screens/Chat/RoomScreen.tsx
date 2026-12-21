@@ -19,8 +19,6 @@ import { chatApi } from '../../services/api/chatApi';
 
 const { width } = Dimensions.get('window');
 
-const INITIAL_MESSAGES_MOCK: ChatMessage[] = [];
-
 export const RoomScreen: React.FC = () => {
   const params = useLocalSearchParams();
   const flatListRef = useRef<FlatList>(null);

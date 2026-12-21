@@ -10,9 +10,11 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { drexdelApiClient } from '../../services/api/client';
+import { useUser } from '../../state/UserContext';
 
 export const ChangePasswordScreen: React.FC = () => {
   const router = useRouter();
+  const { logoutUser } = useUser();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -48,7 +50,10 @@ export const ChangePasswordScreen: React.FC = () => {
         setErrorMessage(res.message || 'Failed to change password.');
         return;
       }
-      await drexdelApiClient.logout();
+      // Server side, EVERY session is revoked on a password change (M8
+      // tokenVersion bump) — including this device. Wipe local credentials
+      // immediately and return the user to login.
+      await logoutUser();
       Alert.alert('Password Changed', 'Your password has been changed. Please log in again.', [
         { text: 'OK', onPress: () => router.replace('/auth/login') },
       ]);

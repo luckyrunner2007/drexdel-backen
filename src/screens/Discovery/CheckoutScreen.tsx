@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Alert, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useStripe } from '@stripe/stripe-react-native';
+import * as WebBrowser from 'expo-web-browser';
 import { InputField } from '../../components/Common/InputField';
 import { drexdelApiClient } from '../../services/api/client';
+import { eventsApi } from '../../services/api/eventsApi';
 
 const PAYMENT_METHODS = [
   { id: 'CREDIT_CARD', label: 'Credit Card' },
   { id: 'PAYPAL', label: 'PayPal' },
   { id: 'MTN_MOMO', label: 'MTN MoMo' },
-  { id: 'AIRTEL_MONEY', label: 'Airtel Money' },
 ] as const;
 
 export const CheckoutScreen: React.FC = () => {
@@ -26,7 +27,7 @@ export const CheckoutScreen: React.FC = () => {
     selectedTierId,
   } = params || {};
 
-  const [paymentMethod, setPaymentMethod] = useState<'CREDIT_CARD' | 'PAYPAL' | 'MTN_MOMO' | 'AIRTEL_MONEY'>('CREDIT_CARD');
+  const [paymentMethod, setPaymentMethod] = useState<'CREDIT_CARD' | 'PAYPAL' | 'MTN_MOMO'>('CREDIT_CARD');
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -38,6 +39,49 @@ export const CheckoutScreen: React.FC = () => {
   const selectedTierPriceNumber = getNumberParam(selectedTierPrice, 0);
   const ticketQuantityNumber = getNumberParam(ticketQuantity, 1);
   const totalAmount = selectedTierPriceNumber * ticketQuantityNumber;
+
+  // --- Seat hold: protect the checkout window --------------------------------
+  // Reserve the seats the moment checkout opens so a concurrent buyer cannot
+  // take them while this user enters payment details. The server releases the
+  // hold automatically when the ticket is issued; if the user backs out we
+  // release it on unmount so the seats become purchasable immediately instead
+  // of waiting out the 10-minute hold.
+  const normalizedEventId = Array.isArray(eventId) ? eventId[0] : eventId;
+  const normalizedTierId = Array.isArray(selectedTierId) ? selectedTierId[0] : selectedTierId;
+  const [holdWarning, setHoldWarning] = useState<string | null>(null);
+  const holdAcquiredRef = useRef(false);
+
+  useEffect(() => {
+    if (!normalizedEventId || !normalizedTierId) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await eventsApi.reserveTicketSeats(normalizedEventId, normalizedTierId, ticketQuantityNumber);
+        if (cancelled) return;
+        if (res.success) {
+          holdAcquiredRef.current = true;
+          setHoldWarning(null);
+        } else {
+          // Not fatal — the server's atomic inventory update is still the final
+          // oversell guard — but the buyer should know these seats are contested.
+          setHoldWarning(res.message || 'These seats are in high demand. Complete your purchase promptly.');
+        }
+      } catch {
+        // Hold unavailable (offline / cache degraded): proceed without one.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (holdAcquiredRef.current) {
+        holdAcquiredRef.current = false;
+        // Detached on purpose — the screen is unmounting so we cannot await.
+        void eventsApi.releaseTicketSeats(normalizedEventId, normalizedTierId).catch(() => undefined);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [normalizedEventId, normalizedTierId, ticketQuantityNumber]);
 
   // Navigate to the receipt with the transaction details once we're ready.
   const goToReceipt = (transactionId: string, status: string) => {
@@ -83,7 +127,7 @@ export const CheckoutScreen: React.FC = () => {
       return;
     }
 
-    if ((paymentMethod === 'MTN_MOMO' || paymentMethod === 'AIRTEL_MONEY') && !customerPhone) {
+    if ((paymentMethod === 'MTN_MOMO') && !customerPhone) {
       Alert.alert('Phone Required', 'Please enter your phone number to complete mobile money payment.');
       return;
     }
@@ -111,6 +155,41 @@ export const CheckoutScreen: React.FC = () => {
 
       const data = response.data as any;
       const transactionId = data.transactionId;
+
+      // PayPal: create an order, open PayPal's approval screen, then capture
+      // server-side. The ticket is issued only after a COMPLETED capture.
+      if (paymentMethod === 'PAYPAL') {
+        const orderRes = await drexdelApiClient.createPaypalOrder(transactionId);
+        if (!orderRes.success || !orderRes.data?.approveUrl) {
+          Alert.alert('PayPal Error', orderRes.data?.message || orderRes.message || 'Could not start the PayPal payment.');
+          return;
+        }
+
+        const session = await WebBrowser.openAuthSessionAsync(
+          orderRes.data.approveUrl,
+          'drexdel://paypal'
+        );
+
+        if (session.type !== 'success') {
+          Alert.alert(
+            'Approval Window Closed',
+            'You can retry anytime — nothing was charged. The unpaid request stays pending until you complete it.',
+            [{ text: 'OK' }]
+          );
+          return;
+        }
+
+        // PayPal redirected back into the app — capture the funds now.
+        const captureRes = await drexdelApiClient.capturePaypalOrder(transactionId);
+        const captured = captureRes.success && captureRes.data?.status === 'COMPLETED';
+        if (!captured) {
+          Alert.alert('Payment Not Completed', captureRes.data?.message || captureRes.message || 'PayPal could not capture the payment.');
+          return;
+        }
+
+        goToReceipt(transactionId, 'COMPLETED');
+        return;
+      }
 
       // Card payments return a PaymentIntent client secret that must be confirmed
       // through the Stripe PaymentSheet before the ticket is issued.
@@ -155,7 +234,7 @@ export const CheckoutScreen: React.FC = () => {
         return;
       }
 
-      // Async providers (MoMo/Airtel) are pending until confirmed via webhook.
+      // Async providers (MoMo) are pending until confirmed via webhook.
       // Navigate to the receipt immediately and let the user track its status.
       goToReceipt(transactionId, data.status || 'pending');
     } catch (error: any) {
@@ -168,6 +247,12 @@ export const CheckoutScreen: React.FC = () => {
   return (
     <View style={styles.container}>
       <Text style={styles.heading}>Secure Checkout</Text>
+
+      {holdWarning && (
+        <View style={styles.holdWarning}>
+          <Text style={styles.holdWarningText}>{holdWarning}</Text>
+        </View>
+      )}
       <View style={styles.card}>
         <Text style={styles.label}>Event</Text>
         <Text style={styles.value}>{eventTitle || 'Unknown event'}</Text>
@@ -209,7 +294,7 @@ export const CheckoutScreen: React.FC = () => {
         />
       )}
 
-      {(paymentMethod === 'MTN_MOMO' || paymentMethod === 'AIRTEL_MONEY') && (
+      {(paymentMethod === 'MTN_MOMO') && (
         <InputField
           label="Phone Number"
           placeholder="+2507XXXXXXXX"
@@ -243,6 +328,20 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     marginBottom: 24,
     color: '#121214',
+  },
+  holdWarning: {
+    backgroundColor: '#FFF4E5',
+    borderWidth: 1,
+    borderColor: '#FFD8A8',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginBottom: 16,
+  },
+  holdWarningText: {
+    color: '#8A5300',
+    fontSize: 13,
+    fontWeight: '600',
   },
   card: {
     padding: 20,

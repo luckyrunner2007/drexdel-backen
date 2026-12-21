@@ -38,8 +38,9 @@ export interface EncryptedTicket {
   userId: string;
   tierId: string;
   purchaseTimestamp: string;
-  cryptographicToken: string; // The rolling 30-second token for offline validation
-  qrCodeString: string;       // Unique hashed string to render the QR code
+  // NOTE: the secret seed (cryptographicToken) is never sent to clients —
+  // the wallet always re-mints fresh QRs via GET /tickets/:id/qr.
+  qrCodeString: string;       // Last known signed credential (refresh via API)
   status: 'booked' | 'checked_in' | 'refunded' | 'used';
   event: {
     title: string;
@@ -205,16 +206,63 @@ export interface ChatMessage {
   createdAt: string;
 }
 
-// 6. BUSINESS ANALYTICS SYSTEM
+// 6. BUSINESS ANALYTICS SYSTEM (real backend data, no client-side mock)
+export interface StaffCode {
+  id: string;
+  eventId: string;
+  eventTitle?: string;
+  code: string;
+  title: string;
+  expiresAt: string; // ISO
+  revokedAt?: string | null;
+  active?: boolean;
+  createdAt: string;
+}
+
+export interface EventInsight {
+  id: string;
+  title: string;
+  status: string;
+  date: string; // ISO
+  ticketsSold: number;
+  capacity: number;
+  // Headline revenue = net of refunds, in the dominant sales currency.
+  revenue: number;
+  revenueCurrency?: string | null;
+  // Full net-revenue breakdown when an event trades in multiple currencies.
+  revenueByCurrency?: Record<string, number>;
+  postsCount: number;
+  likes: number;
+  comments: number;
+}
+
 export interface OrganizerAnalytics {
   organizerId: string;
-  totalRevenueAllTime: number;
+  // Single currency label when all sales share one currency; 'MIXED' otherwise
+  // (use revenueByCurrency buckets instead of totalRevenueAllTime then).
   currency: string;
+  totalRevenueAllTime: number;
+  revenueByCurrency?: Record<string, number>;
   totalTicketsSoldAllTime: number;
-  profileViews: number;
-  activeStaffAccessCodes: {
-    code: string;       // The "Gate Keeper Code" given to bouncers
-    staffName: string;
-    expiryDate: string;
-  }[];
+  totalCapacity: number;
+  eventCount: number;
+  followersCount: number;
+  totalLikes: number;
+  totalComments: number;
+  activeStaffAccessCodes: StaffCode[];
+  events: EventInsight[];
+}
+
+// 7. HISTORY VAULT (real attendance timeline from tickets + gate check-ins)
+export interface HistoryMemory {
+  id: string;
+  eventId: string;
+  title: string;
+  category: string;
+  dateAttended: string; // ISO
+  venueName: string;
+  ticketTierName: string;
+  isGpsVerified: boolean;
+  iconBadge: string;
+  ticketStatus: string;
 }
